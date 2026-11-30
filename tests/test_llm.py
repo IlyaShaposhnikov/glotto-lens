@@ -325,3 +325,92 @@ def test_a_bad_timeout_is_a_clear_error(monkeypatch, value):
     monkeypatch.setenv("YANDEX_FOLDER_ID", "f")
     with pytest.raises(ValueError, match="YANDEX_TIMEOUT must be a positive number"):
         YandexModel("aliceai-llm")
+
+
+def test_chat_reasoning_that_spends_the_budget_is_an_incomplete_reply(monkeypatch):
+    # the same reading as the Responses API: no exception, an empty incomplete reply
+    monkeypatch.setenv("YANDEX_API_KEY", "k")
+    monkeypatch.setenv("YANDEX_FOLDER_ID", "f")
+    finish = {"reason": "length"}
+
+    def chat(kwargs):
+        message = SimpleNamespace(content=None)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=message, finish_reason=finish["reason"])],
+            usage=SimpleNamespace(prompt_tokens=300, completion_tokens=200),
+        )
+
+    model = YandexModel("qwen", api="chat")
+    model._client = fake_client(chat=chat)
+    completion = model.complete("s", "u", max_tokens=200)
+    assert (completion.text, completion.complete, completion.stop_reason) == ("", False, "length")
+    assert completion.output_tokens == 200
+    finish["reason"] = "stop"  # finished, yet no text: still an error
+    with pytest.raises(RuntimeError, match="no text"):
+        model.complete("s", "u")
+
+
+class CutModel(CountingModel):
+    """Replies cut off by the token limit until told otherwise."""
+
+    def __init__(self):
+        super().__init__()
+        self.finish = False
+
+    def complete(self, system, user, *, temperature=0.0, max_tokens=1500):
+        self.calls += 1
+        return Completion(
+            "partial" if not self.finish else "full",
+            self.name,
+            input_tokens=10,
+            output_tokens=max_tokens,
+            complete=self.finish,
+            stop_reason=None if self.finish else "max_output_tokens",
+        )
+
+
+def test_replies_cut_off_are_not_cached(tmp_path):
+    inner = CutModel()
+    model = CachedModel(inner, tmp_path / "cache", tmp_path / "usage.jsonl")
+    first = model.complete("system", "hello")
+    second = model.complete("system", "hello")
+    assert (first.complete, second.cached, inner.calls) == (False, False, 2)
+    assert not list((tmp_path / "cache").glob("*.json"))
+    assert len((tmp_path / "usage.jsonl").read_text().splitlines()) == 2  # both were paid
+    inner.finish = True
+    assert model.complete("system", "hello").text == "full"
+    assert model.complete("system", "hello").cached is True
+    assert inner.calls == 3
+
+
+def test_a_cut_off_reply_cached_by_an_older_version_is_asked_again(tmp_path):
+    inner = CountingModel()
+    model = CachedModel(inner, tmp_path / "cache", tmp_path / "usage.jsonl")
+    model.complete("system", "hello")
+    (path,) = (tmp_path / "cache").glob("*.json")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**data, "text": "cut", "complete": False}), encoding="utf-8")
+    again = model.complete("system", "hello")
+    assert (again.text, again.cached, inner.calls) == ("echo hello", False, 2)
+    assert json.loads(path.read_text(encoding="utf-8"))["complete"] is True
+
+
+def test_an_integer_temperature_shares_the_cache_entry(tmp_path):
+    inner = CountingModel()
+    model = CachedModel(inner, tmp_path / "cache", tmp_path / "usage.jsonl")
+    model.complete("system", "hello", temperature=0.0)
+    assert model.complete("system", "hello", temperature=0).cached is True
+    assert inner.calls == 1
+
+
+def test_the_cache_key_of_existing_entries_is_unchanged(tmp_path):
+    # entries written before the temperature was normalized must still be found
+    import hashlib
+
+    from glotto_lens.llm import BASE_URL
+
+    model = CachedModel(CountingModel(), tmp_path / "cache", tmp_path / "usage.jsonl")
+    model.complete("system", "hello", temperature=0.0, max_tokens=1000)
+    key = json.dumps((BASE_URL, "fake", "system", "hello", 0.0, 1000), ensure_ascii=False)
+    expected = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    assert [path.stem for path in (tmp_path / "cache").glob("*.json")] == [expected]

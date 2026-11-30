@@ -5,8 +5,9 @@ same steps through LangChain interfaces, so GlottoLens can be dropped into a Lan
 application or driven by any LangChain chat model:
 
 - GlottoLensRetriever is a BaseRetriever: an English search query in, the evidence out as
-  Documents, one per [V…] value line and one per [T…] passage, with labels and URLs in the
-  metadata.
+  Documents: first the language (kind "language": name, family, Glottolog status, other
+  candidates, or that the language was not found), then one per [V…] value line and one
+  per [T…] passage, with labels and URLs in the metadata.
 - build_chain(llm) is the whole pipeline as an LCEL chain: rewrite → retrieve → answer →
   citation check. llm is a GlottoLens model (YandexModel, CachedModel), used with the
   same token limits as glotto-lens ask, or any LangChain chat model or runnable.
@@ -48,6 +49,8 @@ from glotto_lens.answer import (
 from glotto_lens.context import (
     Context,
     build_context,
+    glottolog_url,
+    language_block,
     text_citations,
     value_citations,
 )
@@ -55,9 +58,30 @@ from glotto_lens.llm import ChatModel
 
 
 def context_documents(context: Context) -> list[Document]:
-    """The evidence of a context as Documents, in the order the model sees it."""
+    """The evidence of a context as Documents, in the order the model sees it.
+
+    The language block has no label: the model cannot cite it, but it says what the value
+    lines cannot (another language of the same name, a feature left out, no language).
+    """
     language = context.languoid.glottocode if context.languoid else None
-    documents = [
+    documents = []
+    block = language_block(context)
+    if block is not None:
+        url = glottolog_url(language) if language else None
+        documents.append(
+            Document(
+                page_content=block,
+                metadata={
+                    "label": None,
+                    "kind": "language",
+                    "url": url,
+                    "urls": [url] if url else [],
+                    "glottocode": language,
+                    "other_glottocodes": [c.glottocode for c in context.other_candidates],
+                },
+            )
+        )
+    documents += [
         Document(
             page_content=citation.title,
             metadata={

@@ -4,8 +4,10 @@ from contextlib import closing
 
 import pytest
 
+from glotto_lens import sources
 from glotto_lens.sources import (
     GRAMBANK,
+    CldfArchive,
     MissingDatabase,
     Source,
     cldf_members,
@@ -73,3 +75,26 @@ def test_read_only_refuses_writes_and_read_write_allows_them(tmp_path):
         conn.execute("INSERT INTO t VALUES (1)")
     with closing(read_only(path)) as conn:
         assert conn.execute("SELECT x FROM t").fetchall() == [(1,)]
+
+
+def count_opens(monkeypatch) -> list[str]:
+    """Record every archive opened through sources from now on."""
+    opened = []
+    original = zipfile.ZipFile
+
+    def counting(file, *args, **kwargs):
+        opened.append(str(file))
+        return original(file, *args, **kwargs)
+
+    monkeypatch.setattr(sources.zipfile, "ZipFile", counting)
+    return opened
+
+
+def test_an_open_archive_reads_its_index_once(archive, monkeypatch):
+    opened = count_opens(monkeypatch)
+    with CldfArchive(archive) as cldf:
+        assert set(cldf.members) == {"languages.csv", "docs/chapter_1.html"}
+        assert [row["ID"] for row in cldf.table("languages.csv")] == ["russ1263", "basq1248"]
+        assert cldf.text("docs/chapter_1.html") == "<p>Привет</p>"
+        assert cldf.text("docs/chapter_1.html") == "<p>Привет</p>"
+    assert opened == [str(archive)]

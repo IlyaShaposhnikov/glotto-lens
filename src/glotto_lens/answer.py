@@ -276,6 +276,9 @@ def log_answer(answer: Answer, model_name: str, path: Path | None = None) -> Non
             "question_language": answer.rewrite.question_language,
         },
         "rewrite_ok": answer.rewrite.ok,
+        # the model that rewrote the question (the first call) and how features were ranked
+        "rewrite_model": answer.completions[0].model if answer.completions else None,
+        "search": answer.context.search,
         "glottocode": languoid.glottocode if languoid else None,
         "features": [evidence.feature_id for evidence in answer.context.evidence],
         "documents": [hit.document_id for hit in answer.context.hits],

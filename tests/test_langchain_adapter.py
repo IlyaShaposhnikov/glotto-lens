@@ -33,8 +33,8 @@ def test_the_retriever_returns_the_evidence_as_labelled_documents(db_path):
     retriever = GlottoLensRetriever(db_path=str(db_path), language="Russian")
     documents = retriever.invoke("feature distribution")
     labels = [document.metadata["label"] for document in documents]
-    assert labels[0] == "V1" and any(label.startswith("T") for label in labels)
-    value = documents[0]
+    assert labels[:2] == [None, "V1"] and any(str(label).startswith("T") for label in labels)
+    value = documents[1]
     assert value.metadata["kind"] == "value" and value.metadata["glottocode"] == "russ1263"
     assert value.metadata["url"].startswith("https://")
     text = next(d for d in documents if d.metadata["kind"] == "text")
@@ -97,3 +97,25 @@ def test_text_documents_have_one_url_and_the_full_list(db_path):
     text = documents[0]
     assert " " not in (text.metadata["url"] or "")
     assert text.metadata["url"] in text.metadata["urls"]
+
+
+def test_the_first_document_describes_the_language(db_path):
+    documents = GlottoLensRetriever(db_path=str(db_path), language="Russian").invoke(
+        "feature distribution"
+    )
+    language = documents[0]
+    assert language.metadata["kind"] == "language" and language.metadata["label"] is None
+    assert language.page_content.startswith("Language: Russian (glottocode russ1263;")
+    assert "Glottolog endangerment status" in language.page_content
+    assert language.metadata["url"] == "https://glottolog.org/resource/languoid/id/russ1263"
+    assert [d.metadata["kind"] for d in documents].count("language") == 1
+
+
+def test_a_language_not_found_is_said_in_a_document(db_path):
+    documents = GlottoLensRetriever(db_path=str(db_path), language="Klingon").invoke(
+        "feature distribution"
+    )
+    language = documents[0]
+    assert language.page_content == "Language: 'Klingon' was not found in Glottolog."
+    assert (language.metadata["glottocode"], language.metadata["urls"]) == (None, [])
+    assert all(d.metadata["kind"] == "text" for d in documents[1:])

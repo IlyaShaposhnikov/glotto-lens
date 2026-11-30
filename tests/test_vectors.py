@@ -266,3 +266,76 @@ def test_embed_without_a_database_says_to_build_it(tmp_path, monkeypatch):
         vectors.main([], embedder=TopicEmbedder())
     assert "run 'glotto-lens build' first" in str(exit_info.value.code)
     assert not path.exists()  # no empty database left behind
+
+
+class FakeEmbeddingError(Exception):
+    def __init__(self, status_code):
+        super().__init__("denied")
+        self.status_code, self.message = status_code, "denied"
+
+
+def embedder_with(replies, monkeypatch, waits):
+    """A YandexEmbedder whose client raises or returns the replies in order."""
+    from types import SimpleNamespace
+
+    from glotto_lens import llm
+
+    monkeypatch.setattr(llm, "FORBIDDEN_RETRY_SECONDS", (1, 2))
+    monkeypatch.setattr(vectors.time, "sleep", waits.append)
+    replies = iter(replies)
+
+    def create(**kwargs):
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    embedder = vectors.YandexEmbedder(api_key="k", folder_id="f")
+    embedder._client = SimpleNamespace(embeddings=SimpleNamespace(create=create))
+    return embedder
+
+
+def test_the_embedder_waits_out_a_passing_403(monkeypatch):
+    from types import SimpleNamespace
+
+    waits = []
+    response = SimpleNamespace(
+        data=[SimpleNamespace(index=0, embedding=[0.5] * vectors.DIMENSIONS)],
+        usage=SimpleNamespace(prompt_tokens=4),
+    )
+    embedder = embedder_with([FakeEmbeddingError(403), response], monkeypatch, waits)
+    assert embedder.embed(["text"], "doc") == [[0.5] * vectors.DIMENSIONS]
+    assert (waits, embedder.tokens) == ([1], 4)
+
+
+def test_a_lasting_403_stops_the_embedder_after_the_waits(monkeypatch):
+    from glotto_lens.llm import ModelError
+
+    waits = []
+    refusals = [FakeEmbeddingError(403)] * 3
+    embedder = embedder_with(refusals, monkeypatch, waits)
+    with pytest.raises(ModelError, match=r"HTTP 403\) \(refused again after waits"):
+        embedder.embed(["text"], "doc")
+    assert waits == [1, 2]
+
+
+def test_other_http_errors_are_not_waited_for(monkeypatch):
+    from glotto_lens.llm import ModelError
+
+    waits = []
+    embedder = embedder_with([FakeEmbeddingError(429)], monkeypatch, waits)
+    with pytest.raises(ModelError, match="HTTP 429"):
+        embedder.embed(["text"], "query")
+    assert waits == []
+
+
+def test_a_hybrid_context_says_so(conn):
+    from glotto_lens.context import build_context
+
+    embed_documents(conn, TopicEmbedder())
+    conn.executemany(
+        "INSERT INTO features (id, source, local_id, name) VALUES (?, ?, ?, ?)",
+        [(feature, *feature.split(":"), title) for _, feature, title, _, _ in DOCUMENTS[:3]],
+    )
+    assert build_context(conn, "noun classes", embedder=None).search == "bm25"
+    assert build_context(conn, "noun classes", embedder=TopicEmbedder()).search == "hybrid"

@@ -4,7 +4,13 @@ from contextlib import closing
 import pytest
 
 from glotto_lens import context as context_module
-from glotto_lens.context import build_context, main, related_features, render_context
+from glotto_lens.context import (
+    build_context,
+    language_block,
+    main,
+    related_features,
+    render_context,
+)
 
 
 @pytest.fixture
@@ -137,3 +143,23 @@ def test_sources_match_the_labels_of_the_rendered_context(conn):
     labels = context_module.citations(context)
     assert labels and all(f"[{label}] " in rendered for label in labels)
     assert labels["V1"].url in rendered
+
+
+def test_the_language_block_is_the_context_without_the_value_lines(conn, monkeypatch):
+    monkeypatch.setattr(context_module, "MAX_FEATURES", 1)
+    context = build_context(conn, "feature distribution", "Russian")
+    block = language_block(context)
+    assert block.startswith("Language: Russian (glottocode russ1263;")
+    assert "Glottolog endangerment status: yes (EGIDS: 6b)" in block
+    assert "more related features not shown" in block
+    assert "[V1]" not in block and "[V1]" in render_context(context)
+    rendered = render_context(context)
+    assert all(line in rendered for line in block.splitlines())
+
+
+def test_the_language_block_says_what_was_not_found(conn):
+    assert language_block(build_context(conn, "feature", "Klingon")) == (
+        "Language: 'Klingon' was not found in Glottolog."
+    )
+    assert "No feature matched the question." in language_block(build_context(conn, "zzz", "rus"))
+    assert language_block(build_context(conn, "feature")) is None

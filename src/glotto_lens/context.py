@@ -97,6 +97,7 @@ class Context:
     authors: dict[int, str] = field(default_factory=dict)
     evidence: list[FeatureEvidence] = field(default_factory=list)
     dropped_features: int = 0
+    search: str = "bm25"  # how the feature pool was ranked: "bm25" or "hybrid"
 
 
 def _merge(*groups: list[Hit]) -> list[Hit]:
@@ -150,6 +151,7 @@ def build_context(
     if embedder is not None:
         from glotto_lens.vectors import hybrid_features  # numpy only when it is used
 
+        context.search = "hybrid"
         # Fused scores (about 1/60) cannot be sorted together with BM25 scores (units to
         # tens), so the pool alone ranks the features, and the general search adds only
         # chapter texts: its BM25-ranked feature documents would bring back the order the
@@ -238,31 +240,57 @@ def citations(context: Context) -> dict[str, Citation]:
     return {citation.label: citation for citation in found}
 
 
-def _language_lines(context: Context) -> list[str]:
+def glottolog_url(glottocode: str) -> str:
+    return f"https://glottolog.org/resource/languoid/id/{glottocode}"
+
+
+def _language_head(context: Context) -> list[str]:
+    """The language, its other candidates and status; or that the language was not found."""
     languoid = context.languoid
     if languoid is None:
         if context.language_query:
-            return [f"Language: {context.language_query!r} was not found in Glottolog.", ""]
+            return [f"Language: {context.language_query!r} was not found in Glottolog."]
         return []
     lines = [
         f"Language: {languoid.name} (glottocode {languoid.glottocode}; "
         f"family {languoid.family or 'none (isolate or unclassified)'}; "
-        f"area {languoid.macroarea}; "
-        f"https://glottolog.org/resource/languoid/id/{languoid.glottocode})"
+        f"area {languoid.macroarea}; {glottolog_url(languoid.glottocode)})"
     ]
     if context.other_candidates:
         others = ", ".join(f"{c.name} ({c.glottocode})" for c in context.other_candidates)
         lines.append(f"Other languages matching {context.language_query!r}: {others}")
     for key, value in context.status.items():
         lines.append(f"Glottolog {STATUS_NAMES.get(key, key)}: {value}")
-    lines += ["", f"Values recorded for {languoid.name}:"]
-    for source in value_citations(context):
-        lines.append(f"[{source.label}] {source.title} {source.url}")
+    return lines
+
+
+def _language_notes(context: Context) -> list[str]:
+    """What the value lines do not say: no matching feature, or features left out."""
+    if context.languoid is None:
+        return []
+    lines = []
     if not context.evidence:
         lines.append("No feature matched the question.")
     if context.dropped_features:
         lines.append(f"({context.dropped_features} more related features not shown.)")
-    return [*lines, ""]
+    return lines
+
+
+def language_block(context: Context) -> str | None:
+    """The language part of the context without its [V…] lines, or None when the question
+    named no language: for callers that show the value lines separately (LangChain)."""
+    lines = [*_language_head(context), *_language_notes(context)]
+    return "\n".join(lines) if lines else None
+
+
+def _language_lines(context: Context) -> list[str]:
+    head = _language_head(context)
+    if context.languoid is None:
+        return [*head, ""] if head else []
+    lines = [*head, "", f"Values recorded for {context.languoid.name}:"]
+    for source in value_citations(context):
+        lines.append(f"[{source.label}] {source.title} {source.url}")
+    return [*lines, *_language_notes(context), ""]
 
 
 def render_context(context: Context) -> str:

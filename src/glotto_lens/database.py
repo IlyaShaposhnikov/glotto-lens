@@ -14,12 +14,11 @@ from glotto_lens.sources import (
     GLOTTOLOG,
     SOURCES,
     WALS,
+    CldfArchive,
     Source,
-    cldf_members,
     download,
     read_only,
     read_table,
-    read_text,
 )
 
 SCHEMA = """
@@ -313,7 +312,6 @@ def load_chapters(conn: sqlite3.Connection, archive: Path) -> None:
 
     Blocks keep the source text unchanged; computed numbers live only in documents.
     """
-    members = cldf_members(archive)
     features = {row[0] for row in conn.execute("SELECT id FROM features")}
     glottocodes = dict(
         conn.execute(
@@ -321,33 +319,34 @@ def load_chapters(conn: sqlite3.Connection, archive: Path) -> None:
             "WHERE source = 'wals' AND glottocode IS NOT NULL"
         )
     )
-    for row in read_table(archive, "chapters.csv"):
-        path = f"docs/chapter_{row['ID']}.html"
-        if path not in members:
-            continue
-        page = "supplement" if row["ID"].startswith("s") else "chapter"
-        url = f"https://wals.info/{page}/{row['ID'].removeprefix('s')}"
-        conn.execute(
-            "INSERT INTO chapters VALUES (?, ?, ?, ?, ?)",
-            (row["ID"], row["Name"], _text(row["Contributor"]), _text(row["Citation"]), url),
-        )
-        for position, block in enumerate(parse_chapter(read_text(archive, path))):
-            feature_id = f"wals:{block.feature}" if block.feature else None
-            if feature_id not in features:
-                feature_id = None
-            cursor = conn.execute(
-                "INSERT INTO blocks (chapter_id, position, kind, section, text, feature_id) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (row["ID"], position, block.kind, block.section, block.text, feature_id),
+    with CldfArchive(archive) as cldf:  # one index read for all chapters
+        for row in cldf.table("chapters.csv"):
+            path = f"docs/chapter_{row['ID']}.html"
+            if path not in cldf.members:
+                continue
+            page = "supplement" if row["ID"].startswith("s") else "chapter"
+            url = f"https://wals.info/{page}/{row['ID'].removeprefix('s')}"
+            conn.execute(
+                "INSERT INTO chapters VALUES (?, ?, ?, ?, ?)",
+                (row["ID"], row["Name"], _text(row["Contributor"]), _text(row["Citation"]), url),
             )
-            conn.executemany(
-                "INSERT INTO block_languages VALUES (?, ?)",
-                (
-                    (cursor.lastrowid, glottocodes[code])
-                    for code in block.languages
-                    if code in glottocodes
-                ),
-            )
+            for position, block in enumerate(parse_chapter(cldf.text(path))):
+                feature_id = f"wals:{block.feature}" if block.feature else None
+                if feature_id not in features:
+                    feature_id = None
+                cursor = conn.execute(
+                    "INSERT INTO blocks (chapter_id, position, kind, section, text, feature_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (row["ID"], position, block.kind, block.section, block.text, feature_id),
+                )
+                conn.executemany(
+                    "INSERT INTO block_languages VALUES (?, ?)",
+                    (
+                        (cursor.lastrowid, glottocodes[code])
+                        for code in block.languages
+                        if code in glottocodes
+                    ),
+                )
 
 
 def build(db_path: Path = DB_PATH, archives: dict[str, Path] | None = None) -> Path:

@@ -163,7 +163,7 @@ def value_rows(context: Context) -> list[dict]:
         {
             "label": citation.label,
             "value": citation.title,
-            "coded": bool(citation.known),  # one type per column: Arrow refuses 1 next to True
+            "coded": citation.known,
             "url": citation.url,
         }
         for citation in value_citations(context)

@@ -151,8 +151,8 @@ def main(argv: list[str] | None = None) -> None:
             try:
                 embedder = vectors.default_embedder()
                 vectors.check_ready(conn, embedder.name)  # no silent half-embedded search
-                rank = vectors.hybrid_features if args.hybrid else vectors.vector_features
-                hits = rank(conn, question, args.limit, embedder)
+                rank_features = vectors.hybrid_features if args.hybrid else vectors.vector_features
+                hits = rank_features(conn, question, args.limit, embedder)
             except RuntimeError as error:
                 sys.exit(str(error))
         else:

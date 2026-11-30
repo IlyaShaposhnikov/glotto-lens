@@ -213,3 +213,8 @@ def test_uncoded_value_with_text_is_kept_but_not_known(conn):
     )
     facts = [fact for fact in language_profile(conn, "russ1263").facts if fact.entry_id == "rus2"]
     assert [(fact.value, fact.known) for fact in facts] == [("free text", False)]
+
+
+def test_known_is_a_bool_not_the_integer_sqlite_returns(conn):
+    facts = language_profile(conn, "russ1263").facts
+    assert facts and all(type(fact.known) is bool for fact in facts)

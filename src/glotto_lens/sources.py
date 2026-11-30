@@ -89,29 +89,65 @@ def download(source: Source, raw_dir: Path = RAW_DIR) -> Path:
     return target
 
 
+def _cldf_index(zf: zipfile.ZipFile) -> dict[str, str]:
+    members = {}
+    for info in zf.infolist():
+        parts = info.filename.split("/")
+        if not info.is_dir() and len(parts) > 2 and parts[1] == "cldf":
+            members["/".join(parts[2:])] = info.filename
+    return members
+
+
 def cldf_members(archive: Path) -> dict[str, str]:
     """Map paths inside the cldf/ directory to their full names in the archive."""
-    members = {}
     with zipfile.ZipFile(archive) as zf:
-        for info in zf.infolist():
-            parts = info.filename.split("/")
-            if not info.is_dir() and len(parts) > 2 and parts[1] == "cldf":
-                members["/".join(parts[2:])] = info.filename
-    return members
+        return _cldf_index(zf)
+
+
+class CldfArchive:
+    """A release archive opened once: its index is read once for any number of files.
+
+    read_table and read_text open the archive for every call, which is fine for a few
+    tables; the 151 WALS chapters are read through one CldfArchive instead.
+
+        with CldfArchive(path) as cldf:
+            rows = list(cldf.table("chapters.csv"))
+            html = cldf.text("docs/chapter_1.html")
+    """
+
+    def __init__(self, archive: Path) -> None:
+        self._zip = zipfile.ZipFile(archive)
+        self.members = _cldf_index(self._zip)
+
+    def __enter__(self) -> "CldfArchive":
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._zip.close()
+
+    def table(self, table: str) -> Iterator[dict[str, str]]:
+        """Rows of a CLDF table, e.g. "languages.csv", as dictionaries."""
+        with self._zip.open(self.members[table]) as raw:
+            yield from csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8", newline=""))
+
+    def text(self, path: str) -> str:
+        """A text file from the cldf/ directory, e.g. "docs/chapter_1.html"."""
+        return self._zip.read(self.members[path]).decode("utf-8")
 
 
 def read_table(archive: Path, table: str) -> Iterator[dict[str, str]]:
     """Yield rows of a CLDF table, e.g. "languages.csv", as dictionaries."""
-    member = cldf_members(archive)[table]
-    with zipfile.ZipFile(archive) as zf, zf.open(member) as raw:
-        yield from csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8", newline=""))
+    with CldfArchive(archive) as cldf:
+        yield from cldf.table(table)
 
 
 def read_text(archive: Path, path: str) -> str:
     """Return a text file from the cldf/ directory, e.g. "docs/chapter_1.html"."""
-    member = cldf_members(archive)[path]
-    with zipfile.ZipFile(archive) as zf:
-        return zf.read(member).decode("utf-8")
+    with CldfArchive(archive) as cldf:
+        return cldf.text(path)
 
 
 if __name__ == "__main__":

@@ -240,23 +240,30 @@ class YandexModel:
             **extra,
         )
         choice = response.choices[0]
-        text = choice.message.content
-        if not text:
-            raise RuntimeError(f"The model returned no text (finish reason {choice.finish_reason})")
-        usage = getattr(response, "usage", None)
         reason = choice.finish_reason
+        finished = reason in (None, "stop")
+        text = choice.message.content or ""
+        if not text and finished:
+            raise RuntimeError(f"The model returned no text (finish reason {reason})")
+        # as in _responses: a reasoning model can spend the whole budget before any text
+        usage = getattr(response, "usage", None)
         return Completion(
             text=text,
             model=self.name,
             input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
             output_tokens=getattr(usage, "completion_tokens", 0) or 0,
-            complete=reason in (None, "stop"),
-            stop_reason=None if reason in (None, "stop") else reason,
+            complete=finished,
+            stop_reason=None if finished else reason,
         )
 
 
 class CachedModel:
-    """Wrap a model: identical requests are answered from disk, real calls are logged."""
+    """Wrap a model: identical requests are answered from disk, real calls are logged.
+
+    Only finished replies are cached. A reply cut off by the token limit is returned and
+    logged, but the next identical request calls the model again; an older cache file with
+    such a reply counts as a miss. A higher limit is a new key anyway.
+    """
 
     def __init__(
         self,
@@ -298,19 +305,21 @@ class CachedModel:
         api = getattr(self.model, "api", "responses")
         effort = getattr(self.model, "reasoning_effort", None)
         # settings join the key only when they are not the default, so older entries stay valid
-        parts = (BASE_URL, self.name, system, user, temperature, max_tokens)
+        # float(): 0 and 0.0 are one setting (json.dumps would tell them apart)
+        parts = (BASE_URL, self.name, system, user, float(temperature), max_tokens)
         extra = (*(() if api == "responses" else (api,)), *(() if effort is None else (effort,)))
         path = self._path(*parts, *extra)
-        if self.use_cache and (cached := self._read(path)):
+        if self.use_cache and (cached := self._read(path)) and cached.complete:
             return cached
         completion = self.model.complete(
             system, user, temperature=temperature, max_tokens=max_tokens
         )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        partial = path.with_suffix(".part")
-        record = {"version": CACHE_VERSION, **asdict(completion)}
-        partial.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-        partial.replace(path)
+        if completion.complete:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            partial = path.with_suffix(".part")
+            record = {"version": CACHE_VERSION, **asdict(completion)}
+            partial.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+            partial.replace(path)
         self.usage_log.parent.mkdir(parents=True, exist_ok=True)
         with self.usage_log.open("a", encoding="utf-8") as log:
             record = {"time": time.time(), **asdict(completion)}

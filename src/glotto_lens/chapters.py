@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from bs4 import BeautifulSoup, Tag, XMLParsedAsHTMLWarning
 
-from glotto_lens.sources import WALS, cldf_members, download, read_text
+from glotto_lens.sources import WALS, CldfArchive, download
 
 HEADINGS = {"h2": 1, "h3": 2, "h4": 3}
 CONTAINERS = ("blockquote", "table", "figure")
@@ -98,14 +98,15 @@ def parse_chapter(html: str) -> list[Block]:
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    archive = download(WALS)
-    paths = sorted(path for path in cldf_members(archive) if path.endswith(".html"))
+    with CldfArchive(download(WALS)) as cldf:
+        paths = sorted(path for path in cldf.members if path.endswith(".html"))
+        pages = {path: cldf.text(path) for path in paths}
     kinds: Counter[str] = Counter()
     chars: Counter[str] = Counter()
     copies = defaultdict(list)
     linked = set()
     for path in paths:
-        blocks = parse_chapter(read_text(archive, path))
+        blocks = parse_chapter(pages[path])
         copies[tuple(blocks)].append(path)
         for block in blocks:
             kinds[block.kind] += 1
@@ -121,5 +122,5 @@ if __name__ == "__main__":
             print("  identical: " + ", ".join(group))
 
     print("\nFirst blocks of chapter 81")
-    for block in parse_chapter(read_text(archive, "docs/chapter_81.html"))[:8]:
+    for block in parse_chapter(pages["docs/chapter_81.html"])[:8]:
         print(f"\n[{block.kind}] {block.section} {block.languages}\n{block.text}")

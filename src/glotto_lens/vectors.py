@@ -29,6 +29,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
@@ -36,6 +37,7 @@ from typing import Protocol
 
 import numpy as np
 
+from glotto_lens import llm
 from glotto_lens.llm import BASE_URL, ModelError, load_env, timeout_seconds
 from glotto_lens.search import Hit, document_hit, search
 from glotto_lens.sources import DATA_DIR, DB_PATH, MissingDatabase, read_write
@@ -112,22 +114,34 @@ class YandexEmbedder:
 
     def embed(self, texts: list[str], kind: str) -> list[list[float]]:
         model = f"emb://{self.folder_id}/{DOC_MODEL if kind == 'doc' else QUERY_MODEL}"
-        try:
-            response = self.client.embeddings.create(
-                model=model, input=texts, encoding_format="float"
-            )
-        except Exception as error:
-            status = getattr(error, "status_code", None)
-            if status is None and type(error).__name__ not in (
-                "APIConnectionError",
-                "APITimeoutError",
-            ):
-                raise
-            raise ModelError(
-                f"embedding model text-search-{kind}: {type(error).__name__}"
-                + (f" (HTTP {status})" if status else "")
-                + f". {getattr(error, 'message', '') or ''}".rstrip()
-            ) from error
+        # the same waits as the text models: AI Studio sometimes refuses with a passing 403
+        for wait in (*llm.FORBIDDEN_RETRY_SECONDS, None):
+            try:
+                response = self.client.embeddings.create(
+                    model=model, input=texts, encoding_format="float"
+                )
+                break
+            except Exception as error:
+                status = getattr(error, "status_code", None)
+                if status == 403 and wait is not None:
+                    time.sleep(wait)
+                    continue
+                if status is None and type(error).__name__ not in (
+                    "APIConnectionError",
+                    "APITimeoutError",
+                ):
+                    raise
+                waited = (
+                    f" (refused again after waits of {llm.FORBIDDEN_RETRY_SECONDS} s)"
+                    if status == 403 and llm.FORBIDDEN_RETRY_SECONDS
+                    else ""
+                )
+                raise ModelError(
+                    f"embedding model text-search-{kind}: {type(error).__name__}"
+                    + (f" (HTTP {status})" if status else "")
+                    + waited
+                    + f". {getattr(error, 'message', '') or ''}".rstrip()
+                ) from error
         if response.usage:
             self.tokens += response.usage.prompt_tokens or 0
         return [item.embedding for item in sorted(response.data, key=lambda item: item.index)]
@@ -269,7 +283,8 @@ def reciprocal_rank_fusion(rankings: list[list[str]], k: int = RRF_K) -> list[tu
     for ranking in rankings:
         for rank, key in enumerate(ranking, start=1):
             scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank)
-    order = {key: i for i, key in enumerate(dict.fromkeys(k for r in rankings for k in r))}
+    first_seen = dict.fromkeys(key for ranking in rankings for key in ranking)
+    order = {key: i for i, key in enumerate(first_seen)}
     return sorted(scores.items(), key=lambda item: (-item[1], order[item[0]]))
 
 

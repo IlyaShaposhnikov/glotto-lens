@@ -266,3 +266,19 @@ def test_ask_without_a_usable_key_gives_a_short_message(
     with pytest.raises(SystemExit) as exit_info:
         main(["Сколько падежей?"])
     assert message in str(exit_info.value.code)
+
+
+def test_the_log_names_the_rewrite_model_and_the_search_mode(conn, tmp_path):
+    from glotto_lens.answer import log_answer
+
+    rewriter = ScriptedModel('{"language": "Russian", "query": "feature"}')
+    rewriter.name = "rewriter"
+    model = ScriptedModel("Ответ [V1].")
+    result = answer_question(conn, model, "q", rewrite_model=rewriter, embedder=None)
+    log_answer(result, model.name, tmp_path / "answers.jsonl")
+    record = json.loads((tmp_path / "answers.jsonl").read_text(encoding="utf-8"))
+    assert (record["model"], record["rewrite_model"], record["search"]) == (
+        "scripted",
+        "rewriter",
+        "bm25",
+    )

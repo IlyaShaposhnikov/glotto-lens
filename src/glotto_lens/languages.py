@@ -158,6 +158,10 @@ class Fact:
     from_dialect: bool = False
     main: bool = False
 
+    def __post_init__(self) -> None:
+        # SQLite gives 0 and 1; a bool keeps one type per column in tables and JSON
+        object.__setattr__(self, "known", bool(self.known))
+
 
 @dataclass
 class Profile:

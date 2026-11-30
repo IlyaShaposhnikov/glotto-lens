@@ -1,4 +1,5 @@
 import sqlite3
+import zipfile
 from contextlib import closing
 from pathlib import Path
 
@@ -170,3 +171,36 @@ def test_search_works_on_the_built_database(db_path):
         hits = search(conn, "present")
     procedure = [hit for hit in hits if hit.section == "Procedure"]
     assert [hit.urls for hit in procedure] == [("https://grambank.clld.org/parameters/GB020",)]
+
+
+def test_chapters_are_read_from_one_open_archive(tmp_path, archives, monkeypatch):
+    # every chapter used to open the archive and read its index again (151 in WALS)
+    from glotto_lens import sources
+
+    def wals_opens(chapters: int, name: str) -> int:
+        with zipfile.ZipFile(archives["wals"]) as zf:
+            files = {info.filename: zf.read(info) for info in zf.infolist()}
+        chapter = files["repo-1/cldf/docs/chapter_1.html"]
+        rows = "ID,Name,Contributor,Citation\r\n" + "".join(
+            f"{n},Chapter {n},A. Author,Cite\r\n" for n in range(1, chapters + 1)
+        )
+        path = tmp_path / f"{name}.zip"
+        with zipfile.ZipFile(path, "w") as zf:
+            for member, data in files.items():
+                zf.writestr(member, rows if member.endswith("chapters.csv") else data)
+            for n in range(2, chapters + 1):
+                zf.writestr(f"repo-1/cldf/docs/chapter_{n}.html", chapter)
+        opened = []
+        original = zipfile.ZipFile
+
+        def counting(file, *args, **kwargs):
+            opened.append(str(file))
+            return original(file, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sources.zipfile, "ZipFile", counting)
+            build(tmp_path / f"{name}.sqlite", {**archives, "wals": path})
+        assert query(tmp_path / f"{name}.sqlite", "SELECT COUNT(*) FROM chapters") == [(chapters,)]
+        return opened.count(str(path))
+
+    assert wals_opens(1, "one") == wals_opens(5, "five")
