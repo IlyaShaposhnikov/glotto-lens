@@ -257,3 +257,12 @@ def test_embed_command_reports_coverage(db_path, monkeypatch, capsys):
     vectors.main([], embedder=TopicEmbedder())
     out = capsys.readouterr().out
     assert "feature documents embedded" in out
+
+
+def test_embed_without_a_database_says_to_build_it(tmp_path, monkeypatch):
+    path = tmp_path / "glottolens.sqlite"
+    monkeypatch.setattr(vectors, "DB_PATH", path)
+    with pytest.raises(SystemExit) as exit_info:
+        vectors.main([], embedder=TopicEmbedder())
+    assert "run 'glotto-lens build' first" in str(exit_info.value.code)
+    assert not path.exists()  # no empty database left behind

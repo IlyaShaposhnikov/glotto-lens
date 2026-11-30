@@ -52,7 +52,7 @@ from glotto_lens.documents import RELEASES
 from glotto_lens.langid import written_language
 from glotto_lens.languages import KNOWN_FACTS, find_languages, language_profile
 from glotto_lens.llm import APIS, CachedModel, ChatModel, Completion, YandexModel
-from glotto_lens.sources import DATA_DIR, DB_PATH, read_only
+from glotto_lens.sources import DATA_DIR, DB_PATH, MissingDatabase, read_only
 
 QUESTIONS = Path(__file__).resolve().parents[2] / "eval" / "questions.jsonl"
 REPORTS = DATA_DIR / "reports"
@@ -661,19 +661,22 @@ def main(
         context_settings.MAX_FEATURES = args.max_features
     if args.fusion and not args.hybrid:
         parser.error("--fusion needs --hybrid")
+    try:  # the evaluation only reads the database
+        conn = read_only(DB_PATH)
+    except MissingDatabase as error:
+        sys.exit(str(error))
     embedder = None
-    if args.hybrid:
-        from glotto_lens import vectors
+    with closing(conn):
+        if args.hybrid:
+            from glotto_lens import vectors
 
-        if args.fusion:
-            vectors.FUSION = args.fusion
-        try:
-            embedder = vectors.default_embedder()
-            with closing(sqlite3.connect(DB_PATH)) as conn:
+            if args.fusion:
+                vectors.FUSION = args.fusion
+            try:  # not a usage error, so no usage line: just the reason
+                embedder = vectors.default_embedder()
                 vectors.check_ready(conn, embedder.name)
-        except RuntimeError as error:
-            parser.error(str(error))
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+            except (RuntimeError, ValueError) as error:  # no key, bad YANDEX_TIMEOUT, no vectors
+                sys.exit(str(error))
         if args.command == "gaps":
             if not args.feature:
                 parser.error("gaps needs a feature id")
@@ -708,26 +711,29 @@ def main(
         if problems:
             print("Left out, inconsistent with the data:\n" + "\n".join(problems) + "\n")
         usable = [item for item, problem in checked if problem is None]
-        model = model or CachedModel(
-            YandexModel(args.model, api=args.api, reasoning_effort=args.reasoning_effort),
-            use_cache=not args.no_cache,
-        )
-        rewrite_model = None
-        if args.rewrite_model:
-            rewrite_model = CachedModel(
-                YandexModel(args.rewrite_model), use_cache=not args.no_cache
-            )
-        if judge_model is None and (
-            args.judge_model or args.judge_api or args.judge_reasoning_effort
-        ):
-            judge_model = CachedModel(
-                YandexModel(
-                    args.judge_model,
-                    api=args.judge_api,
-                    reasoning_effort=args.judge_reasoning_effort,
-                ),
+        try:  # no key or a bad YANDEX_TIMEOUT: a short message, not a traceback
+            model = model or CachedModel(
+                YandexModel(args.model, api=args.api, reasoning_effort=args.reasoning_effort),
                 use_cache=not args.no_cache,
             )
+            rewrite_model = None
+            if args.rewrite_model:
+                rewrite_model = CachedModel(
+                    YandexModel(args.rewrite_model), use_cache=not args.no_cache
+                )
+            if judge_model is None and (
+                args.judge_model or args.judge_api or args.judge_reasoning_effort
+            ):
+                judge_model = CachedModel(
+                    YandexModel(
+                        args.judge_model,
+                        api=args.judge_api,
+                        reasoning_effort=args.judge_reasoning_effort,
+                    ),
+                    use_cache=not args.no_cache,
+                )
+        except (RuntimeError, ValueError) as error:
+            sys.exit(str(error))
         judge_model = judge_model or model
         REPORTS.mkdir(parents=True, exist_ok=True)
         safe_name = re.sub(r"[^\w.-]", "_", model.name)

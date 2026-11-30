@@ -66,11 +66,12 @@ def load_env(path: Path = Path(".env")) -> None:
     """Read KEY=VALUE lines into os.environ without overriding variables already set.
 
     The file is looked up in the current directory, so commands run from the project root.
-    Supported: blank lines, lines starting with #, values in single or double quotes.
+    Supported: blank lines, lines starting with #, values in single or double quotes, and
+    a UTF-8 byte order mark (Notepad's "UTF-8 with BOM"), which would hide the first key.
     """
     if not path.exists():
         return
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue

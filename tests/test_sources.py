@@ -1,8 +1,20 @@
+import sqlite3
 import zipfile
+from contextlib import closing
 
 import pytest
 
-from glotto_lens.sources import GRAMBANK, Source, cldf_members, download, read_table, read_text
+from glotto_lens.sources import (
+    GRAMBANK,
+    MissingDatabase,
+    Source,
+    cldf_members,
+    download,
+    read_only,
+    read_table,
+    read_text,
+    read_write,
+)
 
 
 @pytest.fixture
@@ -40,3 +52,24 @@ def test_download_uses_cached_archive(tmp_path):
     cached = tmp_path / source.filename
     cached.write_bytes(b"cached")
     assert download(source, tmp_path) == cached
+
+
+@pytest.mark.parametrize("open_database", [read_only, read_write])
+def test_a_missing_database_is_reported_not_created(tmp_path, open_database):
+    path = tmp_path / "glottolens.sqlite"
+    with pytest.raises(MissingDatabase, match="run 'glotto-lens build' first"):
+        open_database(path)
+    assert not path.exists()
+    assert issubclass(MissingDatabase, sqlite3.OperationalError)  # old handlers still apply
+
+
+def test_read_only_refuses_writes_and_read_write_allows_them(tmp_path):
+    path = tmp_path / "glottolens.sqlite"
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE t (x)")
+    with closing(read_only(path)) as conn, pytest.raises(sqlite3.OperationalError, match="read"):
+        conn.execute("INSERT INTO t VALUES (1)")
+    with closing(read_write(path)) as conn, conn:
+        conn.execute("INSERT INTO t VALUES (1)")
+    with closing(read_only(path)) as conn:
+        assert conn.execute("SELECT x FROM t").fetchall() == [(1,)]

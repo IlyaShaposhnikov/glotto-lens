@@ -17,14 +17,34 @@ DB_PATH = DATA_DIR / "glottolens.sqlite"
 USER_AGENT = "glotto-lens"
 
 
-def read_only(path: Path | str | None = None) -> sqlite3.Connection:
-    """Open the database read-only, never creating it.
+class MissingDatabase(sqlite3.OperationalError):
+    """No database file: the commands that read it say so instead of creating an empty one.
+
+    A subclass of sqlite3.OperationalError, so code that already handles a database it
+    cannot open (hybrid_ready, the report settings) handles this case the same way.
+    """
+
+
+def _open_existing(path: Path | str | None, mode: str) -> sqlite3.Connection:
+    """Connect in the given URI mode ("ro" or "rw"), neither of which creates the file.
 
     The URI is built with as_uri(): a Windows path such as C:\\data\\db.sqlite, a space or
     a "?" in a folder name would break a hand-written "file:{path}" URI.
     """
-    uri = Path(path or DB_PATH).resolve().as_uri() + "?mode=ro"
-    return sqlite3.connect(uri, uri=True)
+    path = Path(path or DB_PATH)
+    if not path.is_file():
+        raise MissingDatabase(f"No database at {path}: run 'glotto-lens build' first")
+    return sqlite3.connect(path.resolve().as_uri() + f"?mode={mode}", uri=True)
+
+
+def read_only(path: Path | str | None = None) -> sqlite3.Connection:
+    """Open the database read-only, never creating it."""
+    return _open_existing(path, "ro")
+
+
+def read_write(path: Path | str | None = None) -> sqlite3.Connection:
+    """Open the database for writing, never creating it (glotto-lens embed adds vectors)."""
+    return _open_existing(path, "rw")
 
 
 csv.field_size_limit(2**31 - 1)

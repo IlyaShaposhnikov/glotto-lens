@@ -32,7 +32,7 @@ from glotto_lens.languages import (
     language_profile,
 )
 from glotto_lens.search import Hit, search
-from glotto_lens.sources import DB_PATH
+from glotto_lens.sources import DB_PATH, MissingDatabase, read_only
 
 TEXT_LIMIT = 5
 FEATURE_TEXT_LIMIT = 3  # of their documents, shown as texts
@@ -290,9 +290,10 @@ def main(argv: list[str] | None = None) -> None:
             from glotto_lens.vectors import default_embedder
 
             EMBEDDER = default_embedder()
-        with closing(sqlite3.connect(DB_PATH)) as conn:
+        with closing(read_only(DB_PATH)) as conn:
             print(render_context(build_context(conn, args.question, args.language)))
-    except RuntimeError as error:  # no vectors or no API key; ModelError is one too
+    except (RuntimeError, MissingDatabase) as error:
+        # no vectors, no API key (ModelError is a RuntimeError too) or no database
         sys.exit(str(error))
 
 

@@ -1,9 +1,11 @@
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 from helpers import make_archive, query, structure
 
+from glotto_lens import database
 from glotto_lens.database import build, report
 from glotto_lens.search import search
 
@@ -52,6 +54,48 @@ def test_dangling_code_reference_is_rejected(tmp_path, archives):
     with pytest.raises(sqlite3.IntegrityError):
         build(tmp_path / "broken.sqlite", archives)
     assert not (tmp_path / "broken.sqlite").exists()
+    assert not (tmp_path / "broken.part").exists()  # the partial build is deleted too
+
+
+def test_a_failed_build_keeps_the_old_database_and_deletes_the_partial_file(
+    tmp_path, archives, monkeypatch
+):
+    path = build(tmp_path / "glottolens.sqlite", archives)
+    before = path.read_bytes()
+
+    def interrupted(conn):
+        raise KeyboardInterrupt  # Ctrl+C in the middle of the build
+
+    monkeypatch.setattr(database, "load_documents", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        build(path, archives)
+    assert path.read_bytes() == before
+    assert not path.with_suffix(".part").exists()
+
+
+def test_a_database_open_elsewhere_gets_a_clear_message(tmp_path, archives, monkeypatch, capsys):
+    path = tmp_path / "glottolens.sqlite"
+    replace = Path.replace
+
+    def locked(self, target):
+        if Path(target) == path:  # what Windows does while the demo has the file open
+            raise PermissionError(13, "The process cannot access the file")
+        return replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", locked)
+    monkeypatch.setattr(database, "DB_PATH", path)
+    monkeypatch.setattr(database, "build", lambda: build(path, archives))
+    with pytest.raises(SystemExit) as exit_info:
+        database.main([])
+    assert "close the programs that have it open" in str(exit_info.value.code)
+    assert not path.exists() and not path.with_suffix(".part").exists()
+
+
+def test_report_never_creates_a_database(tmp_path):
+    path = tmp_path / "missing.sqlite"
+    with pytest.raises(sqlite3.OperationalError, match="glotto-lens build"):
+        report(path)
+    assert not path.exists()
 
 
 def test_chapter_without_html_is_skipped(db_path):

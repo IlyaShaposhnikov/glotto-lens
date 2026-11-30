@@ -26,7 +26,6 @@ sources and the invalid labels; unlike ask it writes no answers.jsonl line and d
 warn when the model stopped early.
 """
 
-import sqlite3
 from contextlib import closing
 
 from langchain_core.callbacks import CallbackManagerForRetrieverRun
@@ -102,7 +101,7 @@ def collect_context(
         from glotto_lens.vectors import default_embedder
 
         embedder = default_embedder()
-    with closing(sqlite3.connect(db_path or sources.DB_PATH)) as conn:
+    with closing(sources.read_only(db_path or sources.DB_PATH)) as conn:
         if embedder is not None:
             from glotto_lens.vectors import check_ready
 
@@ -180,7 +179,7 @@ def build_chain(
     if hybrid:  # fail now, before the chain pays for a rewrite
         from glotto_lens.vectors import check_ready, default_embedder
 
-        with closing(sqlite3.connect(db_path or sources.DB_PATH)) as conn:
+        with closing(sources.read_only(db_path or sources.DB_PATH)) as conn:
             check_ready(conn, default_embedder().name)
     to_text = StrOutputParser()
     answer_llm = _runnable(llm, ANSWER_MAX_TOKENS)

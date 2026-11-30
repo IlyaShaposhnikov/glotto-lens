@@ -619,3 +619,26 @@ def test_does_not_have_a_value_admits_missing_data():
 
     assert admits_missing_data("WALS does not have a value recorded for Hindi [V1].")
     assert admits_missing_data("WALS has no value for Hindi [V1].")
+
+
+def test_run_without_a_key_gives_a_short_message(db_path, tmp_path, monkeypatch):
+    path = tmp_path / "q.jsonl"
+    path.write_text(json.dumps(RUSSIAN.__dict__, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)  # no .env here
+    monkeypatch.setattr(evaluate_module, "DB_PATH", db_path)
+    monkeypatch.delenv("YANDEX_API_KEY", raising=False)
+    monkeypatch.delenv("YANDEX_FOLDER_ID", raising=False)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["run", "--questions", str(path)])
+    assert "YANDEX_API_KEY" in str(exit_info.value.code)
+
+
+def test_hybrid_without_vectors_is_not_a_usage_error(db_path, monkeypatch, capsys):
+    from glotto_lens import vectors
+
+    monkeypatch.setattr(evaluate_module, "DB_PATH", db_path)
+    monkeypatch.setattr(vectors, "default_embedder", lambda: type("E", (), {"name": "e"})())
+    with pytest.raises(SystemExit) as exit_info:
+        main(["run", "--hybrid", "--retrieval-only"])
+    assert "run 'glotto-lens embed' first" in str(exit_info.value.code)  # not exit code 2
+    assert "usage:" not in capsys.readouterr().err

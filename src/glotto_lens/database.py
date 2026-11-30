@@ -17,6 +17,7 @@ from glotto_lens.sources import (
     Source,
     cldf_members,
     download,
+    read_only,
     read_table,
     read_text,
 )
@@ -350,32 +351,47 @@ def load_chapters(conn: sqlite3.Connection, archive: Path) -> None:
 
 
 def build(db_path: Path = DB_PATH, archives: dict[str, Path] | None = None) -> Path:
-    """Create the database from scratch; archives are downloaded if not given."""
+    """Create the database from scratch; archives are downloaded if not given.
+
+    The database is built in a partial file next to it and replaces the old one only when
+    complete. On any failure, Ctrl+C included, the partial file is deleted and the old
+    database stays as it was.
+    """
     archives = archives or {source.name: download(source) for source in SOURCES}
     db_path.parent.mkdir(parents=True, exist_ok=True)
     partial = db_path.with_suffix(".part")
-    partial.unlink(missing_ok=True)
-    with closing(sqlite3.connect(partial)) as conn, conn:
-        # The partial file is discarded on failure, so durability can be traded for speed.
-        conn.execute("PRAGMA journal_mode = MEMORY")
-        conn.execute("PRAGMA synchronous = OFF")
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.executescript(SCHEMA)
-        load_languoids(conn, archives[GLOTTOLOG.name])
-        for source in SOURCES:
-            load_structure(conn, source, archives[source.name])
-        load_chapters(conn, archives[WALS.name])
-        load_documents(conn)
-        load_name_index(conn)
-        load_languoid_facts(conn)
-        conn.execute("ANALYZE")
-    partial.replace(db_path)
+    partial.unlink(missing_ok=True)  # left by a build killed before it could clean up
+    try:
+        with closing(sqlite3.connect(partial)) as conn, conn:
+            # The partial file is discarded on failure, so durability can be traded for speed.
+            conn.execute("PRAGMA journal_mode = MEMORY")
+            conn.execute("PRAGMA synchronous = OFF")
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.executescript(SCHEMA)
+            load_languoids(conn, archives[GLOTTOLOG.name])
+            for source in SOURCES:
+                load_structure(conn, source, archives[source.name])
+            load_chapters(conn, archives[WALS.name])
+            load_documents(conn)
+            load_name_index(conn)
+            load_languoid_facts(conn)
+            conn.execute("ANALYZE")
+        try:
+            partial.replace(db_path)
+        except PermissionError as error:  # Windows: the database is open in another program
+            raise PermissionError(
+                f"Could not replace {db_path}: close the programs that have it open (the"
+                " demo, a SQLite viewer) and run 'glotto-lens build' again"
+            ) from error
+    except BaseException:
+        partial.unlink(missing_ok=True)  # the connection is closed by now
+        raise
     return db_path
 
 
 def report(db_path: Path = DB_PATH) -> dict[str, list[tuple]]:
     """Run the sanity-check queries and return their rows by section title."""
-    with closing(sqlite3.connect(db_path)) as conn:
+    with closing(read_only(db_path)) as conn:
         return {title: conn.execute(query).fetchall() for title, query in REPORT.items()}
 
 
@@ -385,7 +401,10 @@ def main(argv: list[str] | None = None) -> None:
         description="Download the pinned releases (once) and build the SQLite database. "
         "All commands use data/ or the directory in GLOTTO_LENS_DATA."
     ).parse_args(argv)
-    path = build()
+    try:
+        path = build()
+    except PermissionError as error:
+        sys.exit(str(error))
     print(f"Built {path} ({path.stat().st_size / 1024 / 1024:.0f} MB)")
     for title, rows in report(path).items():
         print(f"\n{title}")

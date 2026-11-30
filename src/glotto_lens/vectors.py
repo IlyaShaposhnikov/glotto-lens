@@ -38,7 +38,7 @@ import numpy as np
 
 from glotto_lens.llm import BASE_URL, ModelError, load_env, timeout_seconds
 from glotto_lens.search import Hit, document_hit, search
-from glotto_lens.sources import DATA_DIR, DB_PATH
+from glotto_lens.sources import DATA_DIR, DB_PATH, MissingDatabase, read_write
 
 DIMENSIONS = 256
 # "latest" is the only version AI Studio serves; reports record it, and the vector count
@@ -395,9 +395,11 @@ def main(argv: list[str] | None = None, embedder: Embedder | None = None) -> Non
             print(f"{done}/{total}", flush=True)
 
     try:
-        with closing(sqlite3.connect(DB_PATH)) as conn:
+        with closing(read_write(DB_PATH)) as conn:  # never creates an empty database
             added = embed_documents(conn, embedder, 1, progress)
             counts = coverage(conn, embedder.name)
+    except MissingDatabase as error:
+        sys.exit(str(error))
     except RuntimeError as error:  # no API key, or a failed call (ModelError)
         sys.exit(f"Embedding stopped: {error}. Run again to continue where it stopped.")
     tokens = getattr(getattr(embedder, "embedder", embedder), "tokens", 0)

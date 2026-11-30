@@ -10,7 +10,6 @@ GLOTTO_LENS_DB_URL and GLOTTO_LENS_DB_SHA256 download the built database on firs
 """
 
 import os
-import sqlite3
 from contextlib import closing
 
 import streamlit as st
@@ -197,7 +196,7 @@ with ask_tab:
                 search = embedder(key) if hybrid else None
                 with (
                     st.spinner("Searching and answering..."),
-                    closing(sqlite3.connect(sources.DB_PATH)) as conn,
+                    closing(sources.read_only(sources.DB_PATH)) as conn,
                 ):
                     answer = answer_question(
                         conn, answer_model, question, ask_language or None, embedder=search
@@ -242,7 +241,7 @@ with evidence_tab:
         search = None
         try:
             search = embedder(key) if use_vectors else None
-            with closing(sqlite3.connect(sources.DB_PATH)) as conn:
+            with closing(sources.read_only(sources.DB_PATH)) as conn:
                 context = build_context(conn, query, evidence_language or None, embedder=search)
             st.session_state.evidence_result = (context, use_vectors)
         except ERRORS as error:

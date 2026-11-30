@@ -248,3 +248,21 @@ def test_a_confident_question_language_reaches_the_log(db_path, tmp_path, monkey
     main(["Quantos gêneros tem o russo?"], model=model)
     record = json.loads((tmp_path / "answers.jsonl").read_text(encoding="utf-8"))
     assert record["rewrite"]["question_language"] == "Portuguese"
+
+
+@pytest.mark.parametrize(
+    "environment, message",
+    [({}, "YANDEX_API_KEY"), ({"YANDEX_TIMEOUT": "soon"}, "YANDEX_TIMEOUT")],
+)
+def test_ask_without_a_usable_key_gives_a_short_message(
+    db_path, tmp_path, monkeypatch, environment, message
+):
+    monkeypatch.chdir(tmp_path)  # no .env here
+    monkeypatch.setattr(answer_module, "DB_PATH", db_path)
+    for name in ("YANDEX_API_KEY", "YANDEX_FOLDER_ID", "YANDEX_TIMEOUT"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["Сколько падежей?"])
+    assert message in str(exit_info.value.code)

@@ -32,7 +32,7 @@ from glotto_lens.context import (
 from glotto_lens.documents import RELEASES
 from glotto_lens.langid import confident_language
 from glotto_lens.llm import APIS, CachedModel, ChatModel, Completion, ModelError, YandexModel
-from glotto_lens.sources import DATA_DIR, DB_PATH
+from glotto_lens.sources import DATA_DIR, DB_PATH, MissingDatabase, read_only
 
 ANSWER_LOG = DATA_DIR / "answers.jsonl"
 BRACKETS = re.compile(r"\[([^\[\]]+)\]")
@@ -309,21 +309,24 @@ def main(argv: list[str] | None = None, model: ChatModel | None = None) -> None:
         "--hybrid", action="store_true", help="BM25 and embeddings (needs 'glotto-lens embed')"
     )
     args = parser.parse_args(argv)
-    embedder = None
-    if args.hybrid:
-        from glotto_lens.vectors import check_ready, default_embedder
+    try:
+        conn = read_only(DB_PATH)
+    except MissingDatabase as error:
+        sys.exit(str(error))
+    with closing(conn):
+        embedder = None
+        try:  # every check before the first paid call
+            if args.hybrid:
+                from glotto_lens.vectors import check_ready, default_embedder
 
-        try:
-            embedder = default_embedder()
-            with closing(sqlite3.connect(DB_PATH)) as conn:
+                embedder = default_embedder()
                 check_ready(conn, embedder.name)
-        except RuntimeError as error:
+            model = model or CachedModel(
+                YandexModel(args.model, api=args.api, reasoning_effort=args.reasoning_effort),
+                use_cache=not args.no_cache,
+            )
+        except (RuntimeError, ValueError) as error:  # no key, a bad YANDEX_TIMEOUT, no vectors
             sys.exit(str(error))
-    model = model or CachedModel(
-        YandexModel(args.model, api=args.api, reasoning_effort=args.reasoning_effort),
-        use_cache=not args.no_cache,
-    )
-    with closing(sqlite3.connect(DB_PATH)) as conn:
         try:
             answer = answer_question(conn, model, args.question, args.language, embedder=embedder)
         except ModelError as error:

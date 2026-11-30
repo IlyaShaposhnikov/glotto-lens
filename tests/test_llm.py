@@ -57,6 +57,15 @@ def test_load_env_reads_values_without_overriding(tmp_path, monkeypatch):
     monkeypatch.delenv("GL_TEST_A")
 
 
+def test_load_env_reads_a_file_saved_with_a_byte_order_mark(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("GL_TEST_A=one\nGL_TEST_B=two\n", encoding="utf-8-sig")  # Notepad
+    monkeypatch.delenv("GL_TEST_A", raising=False)
+    monkeypatch.delenv("GL_TEST_B", raising=False)
+    load_env(env)
+    assert (os.environ.get("GL_TEST_A"), os.environ.get("GL_TEST_B")) == ("one", "two")
+
+
 def test_yandex_model_requires_credentials(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("YANDEX_API_KEY", raising=False)

@@ -8,7 +8,7 @@ from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass, field, replace
 
-from glotto_lens.sources import DB_PATH
+from glotto_lens.sources import DB_PATH, MissingDatabase, read_only
 
 PROFILE_SOURCES = ("wals", "grambank")
 STATUS_FEATURES = ("aes", "med")
@@ -250,7 +250,11 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Look up languages and show their profiles.")
     parser.add_argument("names", nargs="+", help="names, glottocodes, ISO 639-3 or WALS codes")
     args = parser.parse_args(argv)
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    try:
+        conn = read_only(DB_PATH)
+    except MissingDatabase as error:
+        sys.exit(str(error))
+    with closing(conn):
         for query in args.names:
             candidates = find_languages(conn, query)
             print(f"\n=== {query!r} -> key {normalize_name(query)!r}")

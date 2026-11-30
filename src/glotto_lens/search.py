@@ -8,7 +8,7 @@ from contextlib import closing
 from dataclasses import dataclass
 
 from glotto_lens.cliargs import non_negative
-from glotto_lens.sources import DB_PATH
+from glotto_lens.sources import DB_PATH, MissingDatabase, read_only
 
 STOPWORDS = frozenset(
     "a an and are as at be by do does for from how in is it of on or that the to what "
@@ -140,7 +140,11 @@ def main(argv: list[str] | None = None) -> None:
     if (args.per_feature or vector) and args.kind == "chapter":
         parser.error("--per-feature, --hybrid and --vectors-only rank feature documents")
     question = " ".join(args.query)
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    try:
+        conn = read_only(DB_PATH)
+    except MissingDatabase as error:
+        sys.exit(str(error))
+    with closing(conn):
         if vector:
             from glotto_lens import vectors
 
