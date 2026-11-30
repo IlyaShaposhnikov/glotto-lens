@@ -78,3 +78,19 @@ def test_the_answer_language_is_read_only_when_certain(question, name):
     from glotto_lens.langid import confident_language
 
     assert confident_language(question) == name
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        ("日语的助词は是什么意思？", "zh"),  # one kana particle outside quotes
+        ("日语的は和が有什么区别？", "zh"),
+        ("日本語の語順は？", "ja"),  # short and rich in kanji, still Japanese
+        ("フィンランド語には10以上の格があります。", "ja"),
+    ],
+)
+def test_a_stray_kana_does_not_make_a_chinese_text_japanese(text, code):
+    from glotto_lens.langid import NAMES, confident_language
+
+    assert written_language(text) == code
+    assert confident_language(text) == NAMES[code]

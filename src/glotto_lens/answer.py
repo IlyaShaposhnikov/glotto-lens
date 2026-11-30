@@ -30,7 +30,7 @@ from glotto_lens.context import (
     render_context,
 )
 from glotto_lens.documents import RELEASES
-from glotto_lens.langid import confident_language
+from glotto_lens.langid import BY_FUNCTION_WORDS, NAMES, confident_language
 from glotto_lens.llm import APIS, CachedModel, ChatModel, Completion, ModelError, YandexModel
 from glotto_lens.sources import DATA_DIR, DB_PATH, MissingDatabase, read_only
 
@@ -119,10 +119,25 @@ def language_name(value) -> str | None:
     return value
 
 
+KNOWN_LANGUAGES = frozenset(name.casefold() for name in NAMES.values())
+
+
 def answer_language(question: str, rewrite: Rewrite) -> str | None:
     """The language to answer in: read from the question itself when it is unambiguous,
-    otherwise as the rewrite step named it."""
-    return confident_language(question) or rewrite.question_language
+    otherwise as the rewrite step named it.
+
+    The reading wins over the rewrite step, which took Portuguese and Italian for Spanish
+    and a Chinese question about Japanese for Japanese. But function words read a Dutch,
+    Catalan or Polish question as English, French or Italian: when the rewrite step names
+    a language the reading does not know, that name stands against such a reading.
+    """
+    named = rewrite.question_language
+    read = confident_language(question)
+    if read is None:
+        return named
+    if read in BY_FUNCTION_WORDS and named and named.casefold() not in KNOWN_LANGUAGES:
+        return named
+    return read
 
 
 def answer_prompt(question: str, context: Context, question_language: str | None) -> str:

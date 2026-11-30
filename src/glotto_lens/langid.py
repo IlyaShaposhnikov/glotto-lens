@@ -7,6 +7,10 @@ decides for Cyrillic, Greek, Arabic, Hebrew, Devanagari, Thai, Korean, Japanese 
 Chinese; for the Latin script, the most frequent function words decide between English,
 Spanish, German, French, Portuguese and Italian. Citation labels and text in quotes or
 brackets are left out first: answers quote English feature names.
+
+Other Latin-script languages (Dutch, Catalan, Polish, ...) can share enough function words
+with one of the six to be read as it; answer.answer_language lets the rewrite step's name
+for such a language stand.
 """
 
 import re
@@ -49,22 +53,29 @@ def _script(char: str) -> str | None:
     return None
 
 
-def written_language(text: str) -> str | None:
-    """An ISO 639-1 code, or None when the text is too short or mixed to tell."""
+# Japanese prose writes a good share of its letters in kana (at least 59% in the evaluation
+# questions and answers); a Chinese text with a stray kana particle has far less.
+KANA_SHARE = 0.2
+
+
+def _reading(text: str) -> tuple[str | None, int]:
+    """The ISO 639-1 code of the text (or None) and, for the six Latin-script languages,
+    how many of its function words were found (0 for the other writing systems)."""
     prose = NOT_PROSE.sub(" ", text)
     counts: dict[str, int] = {}
     for char in prose:
         if char.isalpha() and (script := _script(char)):
             counts[script] = counts.get(script, 0) + 1
     if not counts:
-        return None
-    if "ja" in counts:  # Japanese mixes kana with Chinese characters
+        return None, 0
+    kana, han = counts.get("ja", 0), counts.get("zh", 0)
+    if kana and kana >= KANA_SHARE * (kana + han):  # Japanese mixes kana with Chinese characters
         counts["ja"] += counts.pop("zh", 0)
     script = max(counts, key=counts.get)
     if counts[script] * 2 <= sum(counts.values()):
-        return None
+        return None, 0
     if script != "latin":
-        return script
+        return script, 0
     words = [word.casefold() for word in WORD.findall(prose)]
     hits = {
         code: sum(word in vocabulary for word in words)
@@ -72,8 +83,13 @@ def written_language(text: str) -> str | None:
     }
     ranked = sorted(hits.values(), reverse=True)
     if ranked[0] == 0 or ranked[0] == ranked[1]:
-        return None
-    return max(hits, key=hits.get)
+        return None, 0
+    return max(hits, key=hits.get), ranked[0]
+
+
+def written_language(text: str) -> str | None:
+    """An ISO 639-1 code, or None when the text is too short or mixed to tell."""
+    return _reading(text)[0]
 
 
 # Codes whose reading is reliable enough to name the answer language: writing systems used
@@ -103,15 +119,13 @@ def confident_language(text: str) -> str | None:
     question about Japanese for Japanese; this reading does not depend on what the
     question is about.
     """
-    code = written_language(text)
+    code, hits = _reading(text)
     if code not in NAMES:
         return None
-    if code in FUNCTION_WORDS:
-        words = [word.casefold() for word in WORD.findall(NOT_PROSE.sub(" ", text))]
-        hits = sorted(
-            (sum(word in vocabulary for word in words) for vocabulary in FUNCTION_WORDS.values()),
-            reverse=True,
-        )
-        if hits[0] < 2:  # one function word is too little to overrule the rewrite step
-            return None
+    if code in FUNCTION_WORDS and hits < 2:  # one function word is too little to go by
+        return None
     return NAMES[code]
+
+
+# The answer languages read from function words, not from the writing system alone.
+BY_FUNCTION_WORDS = frozenset(NAMES[code] for code in FUNCTION_WORDS)

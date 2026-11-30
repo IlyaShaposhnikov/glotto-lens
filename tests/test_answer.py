@@ -235,6 +235,41 @@ def test_retrieval_and_an_explicit_language_keep_the_question_language(conn):
     assert found.question_language == "Portuguese" and found.language == "Russian"
 
 
+@pytest.mark.parametrize(
+    ("question", "named", "expected"),
+    [
+        # function words misread these as English, Italian, French: the rewrite step's name stands
+        ("Is de woordvolgorde in het Baskisch SOV of is die vrij?", "Dutch", "Dutch"),
+        ("Czy język rosyjski ma rodzajniki określone i ile ma przypadków?", "Polish", "Polish"),
+        ("Quin és l'ordre bàsic de les paraules en basc?", "Catalan", "Catalan"),
+        # a name the reading knows is still overruled, in any case
+        ("Quantos gêneros gramaticais tem o russo?", "spanish", "Portuguese"),
+        ("In italiano l'aggettivo viene prima o dopo il nome?", "Spanish", "Italian"),
+        # without a name the reading is all there is
+        ("Is de woordvolgorde in het Baskisch SOV of is die vrij?", None, "English"),
+        # a writing system used by one language here is not a guess from function words
+        ("日语的基本语序是什么？", "Japanese", "Chinese"),
+        ("日语的基本语序是什么？", "Cantonese", "Chinese"),
+    ],
+)
+def test_the_rewrite_step_names_latin_languages_the_reading_does_not_know(
+    question, named, expected
+):
+    from glotto_lens.answer import answer_language
+
+    rewrite = Rewrite("Basque", "q", question_language=named)
+    assert answer_language(question, rewrite) == expected
+
+
+def test_a_dutch_question_is_answered_in_dutch(conn):
+    rewrite = '{"language": "Basque", "query": "feature", "question_language": "Dutch"}'
+    model = ScriptedModel(rewrite, "Ja [V1].")
+    question = "Is de woordvolgorde in het Baskisch SOV of is die vrij?"
+    answer = answer_question(conn, model, question, embedder=None)
+    assert answer.rewrite.question_language == "Dutch"
+    assert model.prompts[-1][1].endswith("write the answer in Dutch.")
+
+
 def test_no_answer_language_when_neither_source_names_one():
     from glotto_lens.answer import answer_language
 
