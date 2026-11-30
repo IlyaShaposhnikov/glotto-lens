@@ -414,3 +414,23 @@ def test_the_cache_key_of_existing_entries_is_unchanged(tmp_path):
     key = json.dumps((BASE_URL, "fake", "system", "hello", 0.0, 1000), ensure_ascii=False)
     expected = hashlib.sha256(key.encode("utf-8")).hexdigest()
     assert [path.stem for path in (tmp_path / "cache").glob("*.json")] == [expected]
+
+
+def test_a_model_built_without_waits_fails_at_once(monkeypatch):
+    from glotto_lens import llm
+    from glotto_lens.llm import ModelError
+
+    waits = []
+    monkeypatch.setattr(llm.time, "sleep", waits.append)
+    monkeypatch.setenv("YANDEX_API_KEY", "k")
+    monkeypatch.setenv("YANDEX_FOLDER_ID", "f")
+
+    def refuse(kwargs):
+        raise FakeError(403)
+
+    model = YandexModel("aliceai-llm", forbidden_waits=())
+    model._client = fake_client(responses=refuse)
+    with pytest.raises(ModelError, match="HTTP 403") as error:
+        model.complete("s", "u")
+    assert waits == [] and "refused again" not in str(error.value)
+    assert YandexModel("aliceai-llm").forbidden_waits is None  # default: FORBIDDEN_RETRY_SECONDS

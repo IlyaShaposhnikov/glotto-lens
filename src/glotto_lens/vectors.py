@@ -84,13 +84,19 @@ class YandexEmbedder:
 
     name = "text-search"
 
-    def __init__(self, api_key: str | None = None, folder_id: str | None = None) -> None:
+    def __init__(
+        self,
+        api_key: str | None = None,
+        folder_id: str | None = None,
+        forbidden_waits: tuple[float, ...] | None = None,
+    ) -> None:
         load_env()
         self.timeout = timeout_seconds()
         self.api_key = api_key or os.environ.get("YANDEX_API_KEY")
         self.folder_id = folder_id or os.environ.get("YANDEX_FOLDER_ID")
         if not self.api_key or not self.folder_id:
             raise RuntimeError("Set YANDEX_API_KEY and YANDEX_FOLDER_ID in the .env file")
+        self.forbidden_waits = forbidden_waits  # None: llm.FORBIDDEN_RETRY_SECONDS
         self.tokens = 0
         self._client = None
 
@@ -116,7 +122,8 @@ class YandexEmbedder:
     def embed(self, texts: list[str], kind: str) -> list[list[float]]:
         model = f"emb://{self.folder_id}/{DOC_MODEL if kind == 'doc' else QUERY_MODEL}"
         # the same waits as the text models: AI Studio sometimes refuses with a passing 403
-        for wait in (*llm.FORBIDDEN_RETRY_SECONDS, None):
+        waits = llm.forbidden_waits(self.forbidden_waits)
+        for wait in (*waits, None):
             try:
                 response = self.client.embeddings.create(
                     model=model, input=texts, encoding_format="float"
@@ -132,15 +139,10 @@ class YandexEmbedder:
                     "APITimeoutError",
                 ):
                     raise
-                waited = (
-                    f" (refused again after waits of {llm.FORBIDDEN_RETRY_SECONDS} s)"
-                    if status == 403 and llm.FORBIDDEN_RETRY_SECONDS
-                    else ""
-                )
                 raise ModelError(
                     f"embedding model text-search-{kind}: {type(error).__name__}"
                     + (f" (HTTP {status})" if status else "")
-                    + waited
+                    + (llm.refused_again(waits) if status == 403 else "")
                     + f". {getattr(error, 'message', '') or ''}".rstrip()
                 ) from error
         if response.usage:

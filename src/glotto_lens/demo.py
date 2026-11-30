@@ -14,6 +14,8 @@ import os
 import re
 import shutil
 import sqlite3
+import uuid
+from collections.abc import Mapping
 from contextlib import closing
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -21,7 +23,7 @@ from urllib.request import Request, urlopen
 from glotto_lens import sources
 from glotto_lens.answer import Answer, label_spans
 from glotto_lens.context import Context, citations, text_citations, value_citations
-from glotto_lens.llm import load_env
+from glotto_lens.llm import CachedModel, YandexModel, load_env
 
 MODELS = {
     "aliceai-llm": "Alice AI LLM",
@@ -57,11 +59,37 @@ def evidence_label(example: tuple[str, str]) -> str:
 # remaining marks (*, _, -, #) only format, so lists and emphasis still render.
 MARKDOWN = re.compile(r"([\\`\[\]()!<>:@|~$])")
 WWW = re.compile(r"\b(www)\.", re.IGNORECASE)  # autolinked without "://"
+# Every ASCII punctuation mark, for text shown as is: Markdown lets each be escaped
+PUNCTUATION = re.compile(r"([!-/:-@\[-`{-~])")
+LINE_BREAK = re.compile(r"(?<!\n)\n(?!\n)")  # a single newline; a blank line is a paragraph
+OUR_SECRETS = ("GLOTTO_LENS_", "YANDEX_")
 
 
 def is_public() -> bool:
-    """A deployment for visitors: their own key only, no question log."""
-    return os.environ.get("GLOTTO_LENS_PUBLIC") == "1"
+    """A deployment for visitors: their own key only, no question log.
+
+    "1" turns it on, and so does "true" in any case: a TOML boolean in the secrets may
+    reach the environment as "True". Any other value, or none, means a local demo.
+    """
+    return os.environ.get("GLOTTO_LENS_PUBLIC", "").strip().lower() in ("1", "true")
+
+
+def secret_environment(secrets: Mapping) -> dict[str, str]:
+    """Our root-level Streamlit secrets as environment values.
+
+    TOML gives numbers and booleans their own types (GLOTTO_LENS_PUBLIC = 1, or = true):
+    numbers become their text and booleans "1" or "0", so both forms switch the public
+    mode on. Other names, tables and lists are not settings of ours and are left out.
+    """
+    found = {}
+    for name, value in secrets.items():
+        if not str(name).startswith(OUR_SECRETS):
+            continue
+        if isinstance(value, bool):  # before int: True is an int too
+            found[name] = "1" if value else "0"
+        elif isinstance(value, str | int | float):
+            found[name] = str(value)
+    return found
 
 
 def log_enabled() -> bool:
@@ -87,6 +115,23 @@ def credentials(api_key: str = "", folder_id: str = "") -> tuple[str, str] | Non
     return (api_key, folder_id) if api_key and folder_id else None
 
 
+# Built per request, never cached across sessions: they hold the visitor's key. No waits on
+# HTTP 403 (forbidden_waits=()): a key without access to a model gets the error at once
+# instead of after almost a minute; a passing refusal is answered by asking again.
+def answer_model(name: str, key: tuple[str, str]) -> CachedModel:
+    effort = "none" if name in NO_REASONING else None
+    model = YandexModel(
+        name, api_key=key[0], folder_id=key[1], reasoning_effort=effort, forbidden_waits=()
+    )
+    return CachedModel(model)
+
+
+def query_embedder(key: tuple[str, str]):
+    from glotto_lens.vectors import CachedEmbedder, YandexEmbedder
+
+    return CachedEmbedder(YandexEmbedder(api_key=key[0], folder_id=key[1], forbidden_waits=()))
+
+
 MAX_DOWNLOAD = 2 * 1024**3  # 2 GiB: a wrong URL cannot fill the disk of a small host
 TABLES = re.compile(r"CREATE (?:VIRTUAL )?TABLE (\w+)")
 
@@ -97,7 +142,9 @@ def fetch_database(url: str, sha256: str, target: Path | None = None) -> Path:
     sha256 is that of the downloaded file, as `sha256sum glottolens.sqlite.gz` prints it.
     It is required, and it is kept next to the database: a new asset with a new hash
     replaces the old database, the same hash is not downloaded again. A wrong, cut or
-    outdated file never replaces the target, and partial files are removed.
+    outdated file never replaces the target, and partial files are removed. The partial
+    files have names of their own, so sessions that start downloading at the same time do
+    not write into each other's files; the last finished copy (the same bytes) stays.
     """
     from glotto_lens.database import SCHEMA
 
@@ -109,12 +156,13 @@ def fetch_database(url: str, sha256: str, target: Path | None = None) -> Path:
     if target.exists() and stamp.exists() and stamp.read_text().strip() == sha256:
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
-    download = target.with_name(target.name + ".download")
-    partial = target.with_name(target.name + ".part")
+    unique = uuid.uuid4().hex
+    download = target.with_name(f"{target.name}.{unique}.download")
+    partial = target.with_name(f"{target.name}.{unique}.part")
     try:
         digest, size = hashlib.sha256(), 0
         request = Request(url, headers={"User-Agent": sources.USER_AGENT})
-        with urlopen(request, timeout=300) as response, download.open("wb") as out:
+        with urlopen(request, timeout=300) as response, download.open("xb") as out:
             while chunk := response.read(1 << 20):
                 size += len(chunk)
                 if size > MAX_DOWNLOAD:
@@ -126,7 +174,7 @@ def fetch_database(url: str, sha256: str, target: Path | None = None) -> Path:
         with download.open("rb") as head:
             gzipped = head.read(2) == b"\x1f\x8b"  # by content: a URL may hide its suffix
         if gzipped:
-            with gzip.open(download, "rb") as source, partial.open("wb") as out:
+            with gzip.open(download, "rb") as source, partial.open("xb") as out:
                 shutil.copyfileobj(source, out, 1 << 20)
             download.unlink()
         else:
@@ -187,6 +235,28 @@ def escape(text: str) -> str:
     """Model text as inert Markdown: no links, images or autolinks of its own.
     The backslash is escaped too, so a segment ending in one cannot eat the next link."""
     return WWW.sub(r"\1\\.", MARKDOWN.sub(r"\\\1", text))
+
+
+def plain(text: str) -> str:
+    """Text from the sources as Markdown that shows it as it is.
+
+    Passages from WALS and Grambank are not Markdown: a star marks an ungrammatical
+    example, and two of them would turn the text between into italics; "$" pairs become
+    formulas, "1." and "-" at a line start lists. Every ASCII punctuation mark is escaped,
+    and single line breaks (lines of an example or a table) are kept as line breaks.
+    """
+    return LINE_BREAK.sub("  \n", PUNCTUATION.sub(r"\\\1", text))
+
+
+def search_line(answer: Answer) -> str:
+    """The line above an answer, in Markdown: what was searched, about which language, and
+    the language of the answer. All three come from the rewrite model, so they are escaped
+    like the answer: a link or an image there stays text."""
+    rewrite = answer.rewrite
+    line = f"Search: “{escape(rewrite.query)}”, about: {escape(str(rewrite.language))}"
+    if rewrite.question_language:
+        line += f" · answer in: {escape(rewrite.question_language)}"
+    return line
 
 
 def linked_answer(answer: Answer) -> str:

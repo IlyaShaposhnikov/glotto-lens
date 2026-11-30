@@ -21,10 +21,23 @@ CACHE_VERSION = 2
 USAGE_LOG = DATA_DIR / "llm_usage.jsonl"
 TIMEOUT_SECONDS = 60  # default; YANDEX_TIMEOUT overrides it, reasoning models are slower
 MAX_RETRIES = 2
-# AI Studio sometimes answers 403 for a model the key can use, then serves the same request a
-# little later (seen in long eval runs); the SDK does not retry 403, so these waits do
-FORBIDDEN_RETRY_SECONDS = (5, 15, 30)
 APIS = ("responses", "chat")  # Responses API or Chat Completions; models differ in support
+# AI Studio sometimes answers 403 for a model the key can use, then serves the same request a
+# little later (seen in long eval runs); the SDK does not retry 403, so these waits do.
+# A model or embedder built with forbidden_waits=() fails at once (the demo: a visitor whose
+# key has no access should not wait almost a minute for the error).
+FORBIDDEN_RETRY_SECONDS = (5, 15, 30)
+
+
+def forbidden_waits(waits: tuple[float, ...] | None) -> tuple[float, ...]:
+    """The waits before repeating a request refused with HTTP 403: the given ones, or by
+    default FORBIDDEN_RETRY_SECONDS (read at call time, so tests and callers can change it)."""
+    return FORBIDDEN_RETRY_SECONDS if waits is None else tuple(waits)
+
+
+def refused_again(waits: tuple[float, ...]) -> str:
+    """The note on a lasting 403 that says how long was waited, or nothing if no wait."""
+    return f" (refused again after waits of {waits} s)" if waits else ""
 
 
 class ModelError(RuntimeError):
@@ -109,6 +122,7 @@ class YandexModel:
         folder_id: str | None = None,
         api: str | None = None,
         reasoning_effort: str | None = None,
+        forbidden_waits: tuple[float, ...] | None = None,
     ) -> None:
         load_env()  # before reading any setting, so values from .env count
         self.timeout = timeout_seconds()
@@ -122,6 +136,7 @@ class YandexModel:
             raise ValueError(f"api must be one of {APIS}, not {self.api!r}")
         # None: the model's default. DeepSeek and Qwen reason by default; "none" turns it off
         self.reasoning_effort = reasoning_effort or os.environ.get("YANDEX_REASONING_EFFORT")
+        self.forbidden_waits = forbidden_waits  # None: FORBIDDEN_RETRY_SECONDS
         self._client = None
 
     @property
@@ -148,7 +163,7 @@ class YandexModel:
         self, system: str, user: str, *, temperature: float = 0.0, max_tokens: int = 1500
     ) -> Completion:
         call = self._chat if self.api == "chat" else self._responses
-        for wait in (*FORBIDDEN_RETRY_SECONDS, None):
+        for wait in (*forbidden_waits(self.forbidden_waits), None):
             try:
                 return call(system, user, temperature, max_tokens)
             except Exception as error:
@@ -183,7 +198,7 @@ class YandexModel:
                 f" not be served through this API; try --api {other}"
             )
             if status == 403:
-                text += f" (refused again after waits of {FORBIDDEN_RETRY_SECONDS} s)"
+                text += refused_again(forbidden_waits(self.forbidden_waits))
         elif status == 404:
             text += ". Check the model name in the AI Studio model list"
         elif status == 429:

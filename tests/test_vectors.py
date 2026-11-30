@@ -339,3 +339,14 @@ def test_a_hybrid_context_says_so(conn):
     )
     assert build_context(conn, "noun classes", embedder=None).search == "bm25"
     assert build_context(conn, "noun classes", embedder=TopicEmbedder()).search == "hybrid"
+
+
+def test_an_embedder_built_without_waits_fails_at_once(monkeypatch):
+    from glotto_lens.llm import ModelError
+
+    waits = []
+    embedder = embedder_with([FakeEmbeddingError(403)], monkeypatch, waits)
+    embedder.forbidden_waits = ()
+    with pytest.raises(ModelError, match=r"HTTP 403\)") as error:
+        embedder.embed(["text"], "query")
+    assert waits == [] and "refused again" not in str(error.value)
