@@ -39,7 +39,7 @@ FEATURE_TEXT_LIMIT = 3  # of their documents, shown as texts
 LANGUAGE_TEXT_LIMIT = 3
 MAX_FEATURES = 8
 # An embedder (glotto_lens.vectors) turns on hybrid search for the feature pool: BM25 and
-# embeddings fused with RRF. None: BM25 only.
+# embeddings fused as vectors.FUSION says. None: BM25 only.
 EMBEDDER = None
 SETTING = object()  # build_context(embedder=SETTING): use the module's EMBEDDER (the CLI)
 VALUE_URLS = {
@@ -152,10 +152,10 @@ def build_context(
         from glotto_lens.vectors import hybrid_features  # numpy only when it is used
 
         context.search = "hybrid"
-        # Fused scores (about 1/60) cannot be sorted together with BM25 scores (units to
-        # tens), so the pool alone ranks the features, and the general search adds only
-        # chapter texts: its BM25-ranked feature documents would bring back the order the
-        # hybrid pool is there to correct.
+        # Fused scores (1, 1/2, 1/3, ... for reserved slots; about 1/60 for RRF) cannot be
+        # sorted together with BM25 scores (units to tens), so the pool alone ranks the
+        # features, and the general search adds only chapter texts: its BM25-ranked feature
+        # documents would bring back the order the hybrid pool is there to correct.
         general = search(conn, question, TEXT_LIMIT, kind="chapter")
         pool = hybrid_features(conn, question, pool_size(), embedder)
         features = related_features(conn, [*pool, *general])

@@ -1,10 +1,12 @@
-"""Which language a question or an answer is written in, for the evaluation only.
+"""Which language a question or an answer is written in.
 
-A small heuristic, enough to check that an answer comes in the language of its question:
-the writing system decides for Cyrillic, Greek, Arabic, Hebrew, Devanagari, Thai, Korean,
-Japanese and Chinese; for the Latin script, the most frequent function words decide
-between English, Spanish, German, French, Portuguese and Italian. Citation labels and text
-in quotes or brackets are left out first: answers quote English feature names.
+Used twice: the evaluation checks that an answer comes in the language of its question
+(written_language), and the answer step picks the answer language (confident_language,
+through answer.answer_language). A small heuristic, enough for both: the writing system
+decides for Cyrillic, Greek, Arabic, Hebrew, Devanagari, Thai, Korean, Japanese and
+Chinese; for the Latin script, the most frequent function words decide between English,
+Spanish, German, French, Portuguese and Italian. Citation labels and text in quotes or
+brackets are left out first: answers quote English feature names.
 """
 
 import re

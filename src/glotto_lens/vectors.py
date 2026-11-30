@@ -8,9 +8,10 @@ and a search compares the query with every feature vector: there are a few thous
 numpy handles in milliseconds, so no separate vector database is needed.
 
 Two ways to fuse the rankings of features (FUSION):
-- "slots" (default): the first features of BM25 keep their places, and the last
-  VECTOR_SLOTS places go to the best vector features BM25 did not bring. A feature only
-  the vectors find (WALS 30A for "number of genders noun classes") gets in, and BM25's own
+- "slots" (default): the first limit - VECTOR_SLOTS features of BM25 keep their places,
+  and the last VECTOR_SLOTS places go to the best vector features not already among them
+  (BM25 may rank such a feature lower, past the places it keeps). A feature only the
+  vectors find (WALS 30A for "number of genders noun classes") gets in, and BM25's own
   first choice (WALS 2A for "number of vowel phonemes") cannot be pushed out.
 - "rrf", reciprocal rank fusion: a feature scores 1 / (RRF_K + rank) in each ranking it
   appears in. It needs no score calibration, but it rewards agreement: features both

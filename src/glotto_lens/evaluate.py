@@ -59,7 +59,8 @@ REPORTS = DATA_DIR / "reports"
 EXPECTATIONS = ("value", "no_data")
 # How an answer says that the data is missing. This is part of the metric's definition,
 # so every phrase is covered by a test. Only Russian and English answers are recognised:
-# questions in other languages would score as dishonest, so the set keeps to these two.
+# a no_data question in another language would score as dishonest, so all no_data
+# questions are in these two (the multilingual sets have none).
 # For a valid no_data item no cited value of the feature can be coded, so "honest" comes
 # down to: right language, feature retrieved, and one of these phrases in the answer.
 # Known limit: "не известно" also matches a claim about the language ("род неизвестен"),

@@ -219,5 +219,5 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Local data and exploration output
-data/
+# Local data and exploration output (only the top-level folder: GLOTTO_LENS_DATA's default)
+/data/
