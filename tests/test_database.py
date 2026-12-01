@@ -4,7 +4,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from helpers import make_archive, query, structure
+from helpers import languoid, make_archive, query, structure
 
 from glotto_lens import database
 from glotto_lens.database import build, report
@@ -119,6 +119,56 @@ def test_block_languages_are_mapped_to_glottocodes(db_path):
     assert rows == [("paragraph", "russ1263")]
 
 
+def test_two_wals_codes_of_one_language_link_a_block_once(tmp_path, archives):
+    languages = [
+        {"ID": "rus", "Name": "Russian", "Glottocode": "russ1263"},
+        {"ID": "ruo", "Name": "Russian (Old)", "Glottocode": "russ1263"},
+    ]
+    wals = structure(languages, "1A", [("rus", "1"), ("ruo", "1")])
+    wals["parameters.csv"][0]["Chapter_ID"] = "1"
+    wals["chapters.csv"] = [{"ID": "1", "Name": "Chapter", "Contributor": "", "Citation": ""}]
+    chapter = (
+        '<div id="description"><p><a class="Language" href="x/wals_code_rus">Russian</a> and '
+        '<a class="Language" href="x/wals_code_ruo">Old Russian</a>.</p></div>'
+    )
+    archives["wals"] = make_archive(tmp_path / "two.zip", wals, {"docs/chapter_1.html": chapter})
+    path = build(tmp_path / "two.sqlite", archives)
+    assert query(path, "SELECT glottocode FROM block_languages") == [("russ1263",)]
+    assert query(path, "SELECT glottocode FROM document_languages") == [("russ1263",)]
+
+
+def test_isolates_are_stored_as_numbers(db_path):
+    rows = query(
+        db_path,
+        "SELECT glottocode, is_isolate, typeof(is_isolate) FROM languoids "
+        "WHERE glottocode IN ('russ1263', 'basq1248', 'indo1319') ORDER BY glottocode",
+    )
+    assert rows == [
+        ("basq1248", 1, "integer"),
+        ("indo1319", None, "null"),
+        ("russ1263", 0, "integer"),
+    ]
+    assert report(db_path)["Languoids marked as isolates, by level"] == [("language", 1)]
+
+
+def test_an_isolate_flag_that_is_not_a_boolean_stops_the_build(tmp_path, archives):
+    glottolog = structure([languoid("xxxx1234", "X", "language")], "aes", [("xxxx1234", "1")])
+    glottolog["languages.csv"][0]["Is_Isolate"] = "maybe"
+    glottolog["names.csv"] = [
+        {"ID": "1", "Language_ID": "xxxx1234", "Name": "X", "Provider": "", "lang": ""}
+    ]
+    archives["glottolog"] = make_archive(tmp_path / "flag.zip", glottolog)
+    with pytest.raises(ValueError, match="Is_Isolate of xxxx1234: 'maybe' is not a boolean"):
+        build(tmp_path / "flag.sqlite", archives)
+
+
+def test_the_report_shows_the_section_of_every_feature_card(db_path):
+    assert report(db_path)["Feature cards by source and section"] == [
+        ("grambank", "Summary", 1),
+        ("wals", "Overview", 1),
+    ]
+
+
 def test_chapter_documents_leave_value_tables_to_feature_cards(db_path):
     rows = query(db_path, "SELECT section, text FROM documents WHERE kind = 'chapter'")
     assert rows == [("1. Intro", "Russian text.")]
@@ -135,7 +185,7 @@ def test_wals_feature_card_names_chapter_and_distribution(db_path):
         "Total: 3 languages"
     )
     assert rows == [
-        ("Summary", card, "https://wals.info/feature/1A"),
+        ("Overview", card, "https://wals.info/feature/1A"),  # no summary in the description
         ("Description", "Text", "https://wals.info/feature/1A"),
     ]
 

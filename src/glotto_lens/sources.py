@@ -1,6 +1,7 @@
 """Pinned releases of the source datasets: locations, download and table access."""
 
 import csv
+import hashlib
 import io
 import os
 import shutil
@@ -50,11 +51,23 @@ def read_write(path: Path | str | None = None) -> sqlite3.Connection:
 csv.field_size_limit(2**31 - 1)
 
 
+class ChecksumMismatch(ValueError):
+    """A release archive holds other data than the pinned one: the build stops."""
+
+
 @dataclass(frozen=True)
 class Source:
+    """A pinned release; cldf_sha256 fingerprints its cldf/ files (None: not checked).
+
+    The fingerprint covers what the build reads, not the zip file: GitHub serves the same
+    tag as differently packed archives (archive/refs/tags and the API zipball differ in
+    the top folder name and in bytes), and may repack them later.
+    """
+
     name: str
     repo: str
     tag: str
+    cldf_sha256: str | None = None
 
     @property
     def url(self) -> str:
@@ -65,16 +78,76 @@ class Source:
         return f"{self.name}-{self.tag}.zip"
 
 
-GRAMBANK = Source("grambank", "grambank/grambank", "v1.0.3")
-WALS = Source("wals", "cldf-datasets/wals", "v2020.6")
-GLOTTOLOG = Source("glottolog", "glottolog/glottolog-cldf", "v5.4")
+GRAMBANK = Source(
+    "grambank",
+    "grambank/grambank",
+    "v1.0.3",
+    "6b1925017282780ee2b1e049abb005f817805b150c5eb6e7789bcfa2ee7daa06",
+)
+WALS = Source(
+    "wals",
+    "cldf-datasets/wals",
+    "v2020.6",
+    "d5821d99c1f74638e075b15378da0ac031f7ff1b5c74d35b8b07619271a5cf32",
+)
+GLOTTOLOG = Source(
+    "glottolog",
+    "glottolog/glottolog-cldf",
+    "v5.4",
+    "e4e27a23e3b8b25da15a93d47d46a08dd0a73ea3e68e27f2750d3002fea7b87b",
+)
 SOURCES = (GRAMBANK, WALS, GLOTTOLOG)
 
 
+def cldf_digest(archive: Path) -> str:
+    """SHA-256 of the cldf/ files of an archive, independent of how the zip is packed.
+
+    One line per file, sorted by path: "cldf/<path>", a NUL, the SHA-256 of the unpacked
+    bytes, a newline. The top folder (named differently by every kind of GitHub download)
+    and the zip's own bytes, dates and compression do not count.
+    """
+    digest = hashlib.sha256()
+    with zipfile.ZipFile(archive) as zf:
+        members = _cldf_index(zf)
+        for path in sorted(members):
+            content = hashlib.sha256(zf.read(members[path])).hexdigest()
+            digest.update(f"cldf/{path}\0{content}\n".encode())
+    return digest.hexdigest()
+
+
+def _check(source: Source, path: Path, cached: bool) -> None:
+    """Stop if the archive does not hold the pinned data (a source without a hash passes)."""
+    if source.cldf_sha256 is None:
+        return
+    try:
+        actual = cldf_digest(path)
+    except zipfile.BadZipFile as error:  # cut off or damaged, including a bad CRC
+        actual = f"unreadable ({error})"
+    if actual == source.cldf_sha256:
+        return
+    advice = (
+        f"delete {path} and run 'glotto-lens build' again to download it anew"
+        if cached
+        else "if the release was changed on GitHub, check its contents and update the hash"
+        " in sources.py"
+    )
+    raise ChecksumMismatch(
+        f"{source.name} {source.tag}: the cldf/ files of the archive have SHA-256 {actual},"
+        f" the pinned release has {source.cldf_sha256}; {advice}"
+    )
+
+
 def download(source: Source, raw_dir: Path = RAW_DIR) -> Path:
-    """Download the pinned release archive unless it is already cached."""
+    """Download the pinned release archive unless it is already cached.
+
+    The archive, downloaded or cached, must hold the pinned cldf/ files (cldf_digest): a
+    wrong or damaged file stops with ChecksumMismatch instead of building a database from
+    it. A downloaded file that does not match is deleted; a cached one is left for the
+    user to look at.
+    """
     target = raw_dir / source.filename
     if target.exists():
+        _check(source, target, cached=True)
         return target
     raw_dir.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(".part")
@@ -82,6 +155,7 @@ def download(source: Source, raw_dir: Path = RAW_DIR) -> Path:
     try:
         with urlopen(request, timeout=300) as response, partial.open("wb") as out:
             shutil.copyfileobj(response, out)
+        _check(source, partial, cached=False)
     except BaseException:
         partial.unlink(missing_ok=True)
         raise

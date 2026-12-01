@@ -1,15 +1,22 @@
+import hashlib
+import io
+import re
 import sqlite3
+import tempfile
 import zipfile
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 
-from glotto_lens import sources
+from glotto_lens import database, sources
 from glotto_lens.sources import (
     GRAMBANK,
+    ChecksumMismatch,
     CldfArchive,
     MissingDatabase,
     Source,
+    cldf_digest,
     cldf_members,
     download,
     read_only,
@@ -98,3 +105,93 @@ def test_an_open_archive_reads_its_index_once(archive, monkeypatch):
         assert cldf.text("docs/chapter_1.html") == "<p>Привет</p>"
         assert cldf.text("docs/chapter_1.html") == "<p>Привет</p>"
     assert opened == [str(archive)]
+
+
+class Response(io.BytesIO):
+    """What urlopen returns: a readable body usable as a context manager."""
+
+
+def release(top: str, files: dict[str, str], compression=zipfile.ZIP_STORED) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=compression) as zf:
+        for name, text in files.items():
+            zf.writestr(f"{top}/{name}", text)
+    return buffer.getvalue()
+
+
+FILES = {"cldf/languages.csv": "ID\nruss1263\n", "cldf/docs/a.html": "<p>a</p>", "README": "x"}
+TAG_ARCHIVE = release("demo-1", FILES)
+
+
+def pinned(body: bytes, **changes) -> Source:
+    path = Path(tempfile.mkdtemp()) / "pinned.zip"
+    path.write_bytes(body)
+    return Source("demo", "nobody/nothing", "v1", cldf_digest(path), **changes)
+
+
+def test_the_pinned_releases_have_their_hashes():
+    assert all(re.fullmatch(r"[0-9a-f]{64}", source.cldf_sha256) for source in sources.SOURCES)
+
+
+def test_the_digest_is_the_one_of_the_comparison_lines(tmp_path):
+    path = tmp_path / "a.zip"
+    path.write_bytes(TAG_ARCHIVE)
+    lines = "".join(
+        f"{name}\0{hashlib.sha256(FILES[name].encode()).hexdigest()}\n"
+        for name in sorted(n for n in FILES if n.startswith("cldf/"))
+    )
+    assert cldf_digest(path) == hashlib.sha256(lines.encode()).hexdigest()
+
+
+def test_the_digest_ignores_packing_and_the_top_folder(tmp_path):
+    tag, zipball = tmp_path / "tag.zip", tmp_path / "zipball.zip"
+    tag.write_bytes(TAG_ARCHIVE)
+    other_readme = {**FILES, "README": "other"}  # outside cldf/: not read by the build
+    zipball.write_bytes(release("nobody-nothing-7ae000c", other_readme, zipfile.ZIP_DEFLATED))
+    assert tag.read_bytes() != zipball.read_bytes()
+    assert cldf_digest(tag) == cldf_digest(zipball)
+    changed = tmp_path / "changed.zip"
+    changed.write_bytes(release("demo-1", {**FILES, "cldf/languages.csv": "ID\nbasq1248\n"}))
+    assert cldf_digest(changed) != cldf_digest(tag)
+
+
+def test_a_download_with_the_pinned_files_is_kept(tmp_path, monkeypatch):
+    zipball = release("nobody-nothing-7ae000c", FILES, zipfile.ZIP_DEFLATED)
+    monkeypatch.setattr(sources, "urlopen", lambda request, timeout: Response(zipball))
+    path = download(pinned(TAG_ARCHIVE), tmp_path)
+    assert path.read_bytes() == zipball
+    assert [p.name for p in tmp_path.iterdir()] == ["demo-v1.zip"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        release("demo-1", {**FILES, "cldf/languages.csv": "ID\n"}),
+        TAG_ARCHIVE[: len(TAG_ARCHIVE) // 2],  # cut off: not a readable zip
+    ],
+    ids=["other data", "cut off"],
+)
+def test_a_download_with_other_files_is_deleted(tmp_path, monkeypatch, body):
+    monkeypatch.setattr(sources, "urlopen", lambda request, timeout: Response(body))
+    with pytest.raises(ChecksumMismatch, match="update the hash in sources.py"):
+        download(pinned(TAG_ARCHIVE), tmp_path)
+    assert list(tmp_path.iterdir()) == []  # neither the .zip nor the .part
+
+
+def test_a_cached_archive_with_other_files_stops_and_stays(tmp_path):
+    cached = tmp_path / "demo-v1.zip"
+    cached.write_bytes(release("demo-1", {"cldf/languages.csv": "ID\n"}))
+    with pytest.raises(ChecksumMismatch, match=f"delete {re.escape(str(cached))}"):
+        download(pinned(TAG_ARCHIVE), tmp_path)
+    assert cached.exists()  # left for the user to look at
+    assert download(pinned(cached.read_bytes()), tmp_path) == cached
+
+
+def test_a_build_from_a_wrong_archive_exits_with_the_message(monkeypatch):
+    def mismatch():
+        raise ChecksumMismatch("wals v2020.6: the cldf/ files of the archive have SHA-256 0000")
+
+    monkeypatch.setattr(database, "build", mismatch)
+    with pytest.raises(SystemExit) as exit_info:
+        database.main([])
+    assert exit_info.value.code == "wals v2020.6: the cldf/ files of the archive have SHA-256 0000"

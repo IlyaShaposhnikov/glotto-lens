@@ -7,7 +7,10 @@ from html.parser import HTMLParser
 from glotto_lens.sources import WALS, cldf_members, download, read_text
 
 SAMPLES = ("docs/chapter_1.html", "docs/chapter_81.html", "docs/chapter_139.html")
-TAGS = ("p", "h1", "h2", "h3", "table", "tr", "img", "a", "sup", "div", "span", "blockquote")
+TAGS = (
+    *("p", "h1", "h2", "h3", "table", "tr", "img", "a", "sup", "div", "span", "blockquote"),
+    *("ul", "ol", "li"),  # lists: the first chapter parser missed them
+)
 
 
 class TagCounter(HTMLParser):

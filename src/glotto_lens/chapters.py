@@ -6,12 +6,17 @@ import warnings
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 
-from bs4 import BeautifulSoup, Tag, XMLParsedAsHTMLWarning
+from bs4 import BeautifulSoup, NavigableString, Tag, XMLParsedAsHTMLWarning
+from bs4.element import PreformattedString
 
 from glotto_lens.sources import WALS, CldfArchive, download
 
 HEADINGS = {"h2": 1, "h3": 2, "h4": 3}
 CONTAINERS = ("blockquote", "table", "figure")
+# Elements that become blocks of their own; a list item keeps only the text outside them.
+OWN_BLOCKS = (*HEADINGS, "p", "li", "figcaption", *CONTAINERS)
+# Inside an example, these start a new line; inline tags and text continue the line.
+LINE_BREAKING = frozenset({"p", "div", "li", "ul", "ol", "table", "blockquote", "dl", "dd", "dt"})
 LANGUAGE_LINK = re.compile(r"wals_code_(\w+)")
 VALUE_TABLE = re.compile(r"value-table-(\w+)")
 
@@ -27,6 +32,11 @@ class Block:
 
 def _clean(text: str) -> str:
     return " ".join(text.split())
+
+
+def _is_text(node) -> bool:
+    """A text node; comments, CDATA and declarations are not text."""
+    return isinstance(node, NavigableString) and not isinstance(node, PreformattedString)
 
 
 def _rows(element: Tag) -> list[str]:
@@ -48,23 +58,73 @@ def _languages(element: Tag) -> tuple[str, ...]:
     return tuple(codes)
 
 
+def _table(element: Tag) -> list[str]:
+    """A table line by line: its caption, if any, then its rows."""
+    caption = element.find("caption")
+    lines = [_clean(caption.get_text())] if caption else []
+    return [line for line in lines if line] + _rows(element)
+
+
+def _lines(element: Tag) -> list[str]:
+    """All text of an element in document order, one line per paragraph or table row."""
+    lines: list[str] = []
+    run: list[str] = []
+
+    def end_line() -> None:
+        line = _clean("".join(run))
+        run.clear()
+        if line:
+            lines.append(line)
+
+    for child in element.children:
+        if _is_text(child):
+            run.append(str(child))
+        elif not isinstance(child, Tag):
+            continue
+        elif child.name == "table":
+            end_line()
+            lines += _table(child)
+        elif child.name in LINE_BREAKING and child.find(LINE_BREAKING):
+            end_line()
+            lines += _lines(child)
+        elif child.name in LINE_BREAKING:
+            end_line()
+            run.append(child.get_text())
+            end_line()
+        else:
+            run.append(child.get_text())
+    end_line()
+    return lines
+
+
 def _example(element: Tag) -> str:
-    start = element.find("p", class_="example-start")
-    lines = [_clean(start.get_text())] if start else []
-    lines += _rows(element)
-    return "\n".join(line for line in lines if line)
+    """The whole example: the numbered first line, glosses, translations, notes."""
+    return "\n".join(_lines(element))
 
 
-def parse_chapter(html: str) -> list[Block]:
-    """Split one chapter into blocks, keeping the heading path of each block."""
+def _own_text(element: Tag) -> str:
+    """Text of a list item outside nested paragraphs, items and tables (blocks of their own)."""
+    parts = []
+    for node in element.descendants:
+        if _is_text(node) and node.find_parent(OWN_BLOCKS) is element:
+            parts.append(str(node))
+    return _clean("".join(parts))
+
+
+def _root(html: str) -> Tag:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", XMLParsedAsHTMLWarning)
         soup = BeautifulSoup(html, "html.parser")
-    root = soup.find(id="description") or soup
+    return soup.find(id="description") or soup
+
+
+def _blocks(root: Tag) -> list[Block]:
     path: dict[int, str] = {}
     blocks = []
-    for element in root.find_all([*HEADINGS, "p", "figcaption", *CONTAINERS]):
+    for element in root.find_all(OWN_BLOCKS):
         if element.find_parent(CONTAINERS) and element.name != "figcaption":
+            continue
+        if element.name == "li" and element.find_parent("p"):
             continue
         feature = None
         if element.name in HEADINGS:
@@ -83,17 +143,74 @@ def parse_chapter(html: str) -> list[Block]:
                 kind, feature = "values", match.group(1)
                 text = _clean(caption.get_text()) if caption else ""
             else:
-                kind, text = "table", "\n".join(_rows(element))
+                kind, text = "table", "\n".join(_table(element))
         elif element.name == "figcaption":
             kind, text = "figure", _clean(element.get_text())
+        elif element.name == "li":
+            kind, text = "paragraph", _own_text(element)
         else:
             kind, text = "paragraph", _clean(element.get_text())
         if text:
             section = " / ".join(path[level] for level in sorted(path))
             blocks.append(Block(kind, section, text, _languages(element), feature))
+    return blocks
+
+
+def parse_chapter(html: str) -> list[Block]:
+    """Split one chapter into blocks, keeping the heading path of each block.
+
+    List items are paragraphs; a paragraph inside an item is a block of its own, and an
+    item inside a paragraph is part of the paragraph. A chapter without any of these
+    elements becomes one paragraph.
+    """
+    root = _root(html)
+    blocks = _blocks(root)
     if not blocks and _clean(root.get_text()):
         blocks.append(Block("paragraph", "", _clean(root.get_text())))
     return blocks
+
+
+def _kept(node: NavigableString, root: Tag) -> bool | None:
+    """Whether parse_chapter keeps a text node: True, False, or None for value table rows.
+
+    It mirrors parse_chapter: the outermost container decides (an example keeps all its
+    text, a table its caption and rows, a figure its caption only); outside containers
+    the text of headings, paragraphs and list items is kept.
+    """
+    containers = [parent for parent in node.parents if parent.name in CONTAINERS]
+    if containers:
+        outer = containers[-1]
+        if outer.name == "blockquote":
+            return True
+        if outer.name == "figure":
+            return node.find_parent("figcaption") is not None
+        if node.find_parent("caption"):
+            return True
+        if VALUE_TABLE.search(outer.get("id", "")):
+            return None  # rows, or the placeholder that stands for them
+        return node.find_parent("tr") is not None
+    return node.find_parent([*HEADINGS, "p", "li", "figcaption"]) is not None
+
+
+def text_coverage(html: str) -> tuple[int, list[str]]:
+    """Characters of the chapter text that parse_chapter keeps, and the text it loses.
+
+    Characters are counted without whitespace. Rows of value tables are left out on
+    purpose (feature cards give the distribution) and count as neither.
+    """
+    root = _root(html)
+    whole_text = not _blocks(root)  # parse_chapter keeps it all as one paragraph
+    kept, lost = 0, []
+    for node in root.find_all(string=True):
+        size = len("".join(node.split())) if _is_text(node) else 0
+        if not size:
+            continue
+        status = True if whole_text else _kept(node, root)
+        if status:
+            kept += size
+        elif status is False:
+            lost.append(_clean(node))
+    return kept, lost
 
 
 if __name__ == "__main__":
@@ -105,7 +222,9 @@ if __name__ == "__main__":
     chars: Counter[str] = Counter()
     copies = defaultdict(list)
     linked = set()
+    coverage = {}
     for path in paths:
+        coverage[path] = text_coverage(pages[path])
         blocks = parse_chapter(pages[path])
         copies[tuple(blocks)].append(path)
         for block in blocks:
@@ -120,6 +239,22 @@ if __name__ == "__main__":
     for group in copies.values():
         if len(group) > 1:
             print("  identical: " + ", ".join(group))
+
+    def share(kept: int, lost: list[str]) -> float:
+        lost_size = sum(len("".join(text.split())) for text in lost)
+        return 100 * kept / (kept + lost_size) if kept + lost_size else 100.0
+
+    kept = sum(k for k, _ in coverage.values())
+    lost = [text for _, texts in coverage.values() for text in texts]
+    print(
+        f"\nText kept (characters without spaces; value table rows left out on purpose):"
+        f" {share(kept, lost):.2f}%, lost {len(lost)} pieces in"
+        f" {sum(1 for _, texts in coverage.values() if texts)} chapters"
+    )
+    for path in sorted(coverage, key=lambda p: share(*coverage[p]))[:10]:
+        if coverage[path][1]:
+            sample = " | ".join(coverage[path][1])[:200]
+            print(f"  {path}: {share(*coverage[path]):.1f}% kept; lost: {sample}")
 
     print("\nFirst blocks of chapter 81")
     for block in parse_chapter(pages["docs/chapter_81.html"])[:8]:

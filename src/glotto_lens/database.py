@@ -14,6 +14,7 @@ from glotto_lens.sources import (
     GLOTTOLOG,
     SOURCES,
     WALS,
+    ChecksumMismatch,
     CldfArchive,
     Source,
     download,
@@ -33,7 +34,7 @@ CREATE TABLE languoids (
     family_id TEXT,
     parent_language_id TEXT,
     countries TEXT,
-    is_isolate TEXT
+    is_isolate INTEGER  -- 1 or 0; NULL where Glottolog leaves it empty
 );
 CREATE TABLE names (
     glottocode TEXT NOT NULL,
@@ -89,8 +90,9 @@ CREATE TABLE blocks (
 );
 CREATE TABLE block_languages (
     block_id INTEGER NOT NULL REFERENCES blocks (id),
-    glottocode TEXT NOT NULL
-);
+    glottocode TEXT NOT NULL,
+    PRIMARY KEY (block_id, glottocode)
+) WITHOUT ROWID;
 CREATE TABLE documents (
     id INTEGER PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -134,7 +136,6 @@ CREATE INDEX idx_languoids_parent ON languoids (parent_language_id);
 CREATE INDEX idx_blocks_chapter ON blocks (chapter_id);
 CREATE INDEX idx_blocks_feature ON blocks (feature_id);
 CREATE INDEX idx_block_languages_glottocode ON block_languages (glottocode);
-CREATE INDEX idx_block_languages_block ON block_languages (block_id);
 CREATE INDEX idx_documents_feature ON documents (feature_id);
 CREATE INDEX idx_document_chapters_chapter ON document_chapters (chapter_id);
 CREATE INDEX idx_name_index_glottocode ON name_index (glottocode);
@@ -143,6 +144,8 @@ CREATE INDEX idx_name_index_glottocode ON name_index (glottocode);
 REPORT = {
     "Languoids by level": """
         SELECT level, COUNT(*) FROM languoids GROUP BY level ORDER BY 2 DESC""",
+    "Languoids marked as isolates, by level": """
+        SELECT level, COUNT(*) FROM languoids WHERE is_isolate = 1 GROUP BY level""",
     "Source languages: total / without glottocode / unknown to Glottolog": """
         SELECT s.source, COUNT(*), SUM(s.glottocode IS NULL),
                SUM(s.glottocode IS NOT NULL AND l.glottocode IS NULL)
@@ -193,6 +196,9 @@ REPORT = {
         WHERE kind = 'feature' ORDER BY 3 DESC LIMIT 5""",
     "Foreign key violations": """
         SELECT * FROM pragma_foreign_key_check""",
+    "Feature cards by source and section": """
+        SELECT substr(feature_id, 1, instr(feature_id, ':') - 1), section, COUNT(*)
+        FROM documents WHERE kind = 'feature' AND position = 0 GROUP BY 1, 2""",
     "Grambank feature sections (top 15)": """
         SELECT section, COUNT(*) FROM documents WHERE feature_id LIKE 'grambank:%'
         GROUP BY section ORDER BY 2 DESC LIMIT 15""",
@@ -224,6 +230,19 @@ def _number(value: str | None) -> float | None:
     return float(value) if value else None
 
 
+FLAGS = {"true": 1, "false": 0, "1": 1, "0": 0}
+
+
+def _flag(value: str | None, where: str) -> int | None:
+    """A CLDF boolean ("True" / "False") as 1 / 0, empty as NULL; anything else stops the build."""
+    if not value:
+        return None
+    try:
+        return FLAGS[value.strip().lower()]
+    except KeyError:
+        raise ValueError(f"{where}: {value!r} is not a boolean") from None
+
+
 def load_languoids(conn: sqlite3.Connection, archive: Path) -> None:
     """Load the Glottolog languoid list and alternative names."""
     conn.executemany(
@@ -240,7 +259,7 @@ def load_languoids(conn: sqlite3.Connection, archive: Path) -> None:
                 _text(row["Family_ID"]),
                 _text(row["Language_ID"]),
                 _text(row["Countries"]),
-                _text(row["Is_Isolate"]),
+                _flag(row["Is_Isolate"], f"Is_Isolate of {row['ID']}"),
             )
             for row in read_table(archive, "languages.csv")
         ),
@@ -339,8 +358,8 @@ def load_chapters(conn: sqlite3.Connection, archive: Path) -> None:
                     "VALUES (?, ?, ?, ?, ?, ?)",
                     (row["ID"], position, block.kind, block.section, block.text, feature_id),
                 )
-                conn.executemany(
-                    "INSERT INTO block_languages VALUES (?, ?)",
+                conn.executemany(  # two WALS codes of one glottocode give one row
+                    "INSERT OR IGNORE INTO block_languages VALUES (?, ?)",
                     (
                         (cursor.lastrowid, glottocodes[code])
                         for code in block.languages
@@ -402,7 +421,7 @@ def main(argv: list[str] | None = None) -> None:
     ).parse_args(argv)
     try:
         path = build()
-    except PermissionError as error:
+    except (PermissionError, ChecksumMismatch) as error:
         sys.exit(str(error))
     print(f"Built {path} ({path.stat().st_size / 1024 / 1024:.0f} MB)")
     for title, rows in report(path).items():

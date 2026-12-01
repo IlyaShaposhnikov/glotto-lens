@@ -11,6 +11,7 @@ import pytest
 from glotto_lens import sources
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "explore_sources.py"
+API = "https://api.github.com/repos"
 
 
 def load_script():
@@ -89,3 +90,15 @@ def test_a_repository_without_releases_stops_the_script(monkeypatch):
     with pytest.raises(SystemExit, match="has no releases"):
         script.latest_release("nobody/nothing")
     assert asked == ["https://api.github.com/repos/nobody/nothing/releases/latest"]
+
+
+def test_the_pinned_release_is_checked_against_its_hash(raw_dir, monkeypatch):
+    script = load_script()
+    tags = {f"{API}/{s.repo}/releases/latest": s.tag for s in sources.SOURCES}
+    monkeypatch.setattr(script, "get_json", lambda url: {"tag_name": tags[url]})
+    monkeypatch.setattr(
+        sources, "urlopen", lambda request, timeout: Response(release_archive("repo-1"))
+    )
+    with pytest.raises(sources.ChecksumMismatch, match="grambank v1.0.3"):
+        script.main()
+    assert list(raw_dir.iterdir()) == []

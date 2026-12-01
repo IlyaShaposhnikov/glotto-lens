@@ -3,7 +3,8 @@
 Exploration helper: run once, read the output, then design the loader. Archives are saved
 where the build looks for them (sources.RAW_DIR, under GLOTTO_LENS_DATA if set) and with the
 same names and URLs, through sources.download: when the latest release is the pinned one,
-the build reuses the archive, and an interrupted download leaves no broken file behind.
+the build reuses the archive (checked against the pinned hash of its files), and an interrupted
+download leaves no broken file behind. A newer release has no pinned hash to check.
 """
 
 import csv
@@ -75,7 +76,9 @@ def main() -> None:
         tag = latest_release(source.repo)
         status = "pinned" if tag == source.tag else f"pinned is {source.tag}"
         print(f"{source.name}: latest {tag} ({status})", file=sys.stderr)
-        latest = replace(source, tag=tag)
+        latest = replace(
+            source, tag=tag, cldf_sha256=source.cldf_sha256 if tag == source.tag else None
+        )
         target = RAW_DIR / latest.filename
         print(f"  {'cached' if target.exists() else 'downloading'}: {target}", file=sys.stderr)
         archive = download(latest, RAW_DIR)
