@@ -9,6 +9,7 @@ from glotto_lens.answer import (
     Rewrite,
     answer_question,
     cited_labels,
+    label_spans,
     main,
     mark_invalid,
     parse_rewrite,
@@ -91,6 +92,28 @@ def test_invented_labels_are_reported_and_marked_in_the_text(conn):
 )
 def test_cited_labels_reads_single_and_listed_labels(text, labels):
     assert cited_labels(text) == labels
+
+
+@pytest.mark.parametrize(
+    ("text", "labels"),
+    [
+        ("Other values [V2–V5].", ["V2", "V3", "V4", "V5"]),
+        ("Other values [V2-4] and [T1 — T2].", ["V2", "V3", "V4", "T1", "T2"]),
+        ("Mixed [v 6 – v 7; T3].", ["V6", "V7", "T3"]),
+        ("A list, not a range [V1–T3].", ["V1", "T3"]),
+        ("Backwards or too long [V5–V2] [V1–V900].", ["V5", "V2", "V1", "V900"]),
+        ("Words ending in t or v [at 3 sites] [Kiev 2] [V1].", ["V1"]),
+        ("Written together [V1V2].", ["V1", "V2"]),
+    ],
+)
+def test_cited_labels_reads_ranges_and_skips_word_endings(text, labels):
+    assert cited_labels(text) == labels
+
+
+def test_a_range_is_linked_at_its_written_ends():
+    text = "See [V2–V4] and [v 1-3]."
+    spans = [(text[start:end], label) for start, end, label in label_spans(text)]
+    assert spans == [("V2", "V2"), ("V4", "V4"), ("v 1", "V1"), ("3", "V3")]
 
 
 def test_mark_invalid_leaves_valid_labels_alone():

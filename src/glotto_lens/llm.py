@@ -206,7 +206,7 @@ class YandexModel:
         elif status == 400:
             text += (
                 ". The request was rejected; some models do not accept every temperature or"
-                " max_tokens value"
+                " max_tokens value, or the folder ID may be wrong"
             )
         details = getattr(error, "message", "") or ""
         return f"{text}. {details}".strip()

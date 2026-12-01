@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 from contextlib import closing
 
@@ -106,6 +107,13 @@ def test_refusal_without_retrieval_is_not_honesty(conn):
         "Для тайского языка по вопросу о различии «мы» (GB028) значение не установлено [V1].",
         "В WALS значения по признакам 31A (система рода по полу/не по полу) и 30A"
         " (число родов) для этого языка не записаны [V1] [V5].",
+        # English phrasings the check missed, and an abbreviation that ended the sentence
+        "The value of 81A for Hindi is unknown [V1].",
+        "Grambank lacks a value for this feature [V1].",
+        "The value is missing from WALS [V1].",
+        "There is no recorded value for Hindi [V1].",
+        "Grambank has no entry for this feature [V1].",
+        "Данные о базовом порядке слов (SOV, SVO и т. д.) в WALS не зафиксированы [V1][V2].",
     ],
 )
 def test_missing_data_phrases(text):
@@ -124,6 +132,10 @@ def test_missing_data_phrases(text):
         "Значение порядка слов — SVO. Род не указывается.",
         "The verb does not provide a case marker.",
         "Значение — SVO. Падеж не установлен.",
+        "There is no database entry for Hindi, but WALS gives SOV [V1].",
+        "The origin of the article is unknown, but it is definite [V1].",
+        "Lacking articles, the language marks definiteness by word order [V1].",
+        "The value is SOV [V1]. The reason is unknown.",
     ],
 )
 def test_claims_of_absence_are_not_missing_data(text):
@@ -189,6 +201,18 @@ def test_repository_question_set_is_well_formed():
     assert all(item.glottocode for item in items)
 
 
+def test_every_repository_item_names_its_glottocode_and_agrees_on_it():
+    # without a glottocode the gold is the first candidate of the name, and check cannot
+    # tell what the name resolves to
+    folder = evaluate_module.QUESTIONS.parent
+    by_name = {}
+    for path in sorted(folder.glob("*.jsonl")):
+        for item in load_items(path):
+            assert item.glottocode, f"{path.name}: {item.id} has no glottocode"
+            by_name.setdefault(item.language, set()).add(item.glottocode)
+    assert {name: codes for name, codes in by_name.items() if len(codes) > 1} == {}
+
+
 def test_held_out_set_shares_no_language_with_the_tuning_set():
     # the held-out set measures generalisation only while nothing was tuned on its languages
     tuning = load_items()
@@ -252,6 +276,34 @@ def test_command_line_run_writes_a_report(db_path, tmp_path, monkeypatch, capsys
     assert data["items"][0]["correct"] is True
     assert data["data"] == RELEASES and data["prompts_sha256"]
     assert data["retrieval"]["max_features"] == 8
+    assert data["max_tokens"] == {"rewrite": 200, "answer": 1000}
+    assert data["rewrite_model_settings"] == {}  # the scripted model has no settings
+
+
+def test_report_records_the_settings_of_the_rewrite_model(db_path, tmp_path, monkeypatch):
+    path = tmp_path / "q.jsonl"
+    path.write_text(json.dumps(RUSSIAN.__dict__, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(evaluate_module, "DB_PATH", db_path)
+    monkeypatch.setattr(evaluate_module, "REPORTS", tmp_path / "reports")
+    monkeypatch.setenv("YANDEX_API_KEY", "k")
+    monkeypatch.setenv("YANDEX_FOLDER_ID", "f")
+    model = ScriptedModel('{"language": "Russian", "query": "feature"}', "Да [V1].")
+    rewrites = []
+
+    def scripted_rewrite_model(name, **settings):
+        rewrites.append(name)
+        return model
+
+    monkeypatch.setattr(evaluate_module, "YandexModel", scripted_rewrite_model)
+    monkeypatch.setattr(evaluate_module, "CachedModel", lambda inner, use_cache: inner)
+    model.settings = {"api": "chat", "reasoning_effort": None}
+    main(
+        ["run", "--questions", str(path), "--rewrite-model", "rw"], model=ScriptedModel("Да [V1].")
+    )
+    (report,) = (tmp_path / "reports").glob("eval-scripted-*.json")
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert rewrites == ["rw"]
+    assert data["rewrite_model_settings"] == {"api": "chat", "reasoning_effort": None}
 
 
 def test_run_leaves_out_items_that_contradict_the_data(db_path, tmp_path, monkeypatch, capsys):
@@ -398,6 +450,62 @@ def test_metric_fingerprint_covers_the_quote_patterns(monkeypatch):
     before = evaluate_module.metric_fingerprint()
     monkeypatch.setattr(evaluate_module, "QUOTED", re.compile("«[^»]*»"))
     assert evaluate_module.metric_fingerprint() != before
+
+
+@pytest.mark.parametrize(("name", "value"), [("LABEL", re.compile(r"V\d+")), ("MAX_RANGE", 5)])
+def test_metric_fingerprint_covers_the_reading_of_labels(monkeypatch, name, value):
+    from glotto_lens import answer
+
+    before = evaluate_module.metric_fingerprint()
+    monkeypatch.setattr(answer, name, value)
+    assert evaluate_module.metric_fingerprint() != before
+
+
+def test_metric_fingerprint_covers_the_abbreviations(monkeypatch):
+    import re
+
+    before = evaluate_module.metric_fingerprint()
+    monkeypatch.setattr(evaluate_module, "ABBREVIATION", re.compile(r"\bт\. д\."))
+    assert evaluate_module.metric_fingerprint() != before
+
+
+@pytest.mark.parametrize(
+    ("module", "name"),
+    [("answer", "REWRITE_MAX_TOKENS"), ("answer", "ANSWER_MAX_TOKENS"), ("langid", "KANA_SHARE")],
+)
+def test_experiment_identity_records_token_limits_and_language_rules(
+    tmp_path, monkeypatch, module, name
+):
+    import importlib
+    import inspect
+
+    path = tmp_path / "q.jsonl"
+    path.write_text("{}", encoding="utf-8")
+    before = evaluate_module.experiment_identity(path)
+    assert before["max_tokens"] == {"rewrite": 200, "answer": 1000}
+    if module == "answer":
+        monkeypatch.setattr(evaluate_module, name, 1)
+        assert evaluate_module.experiment_identity(path)["max_tokens"] != before["max_tokens"]
+    else:  # the rules are hashed from the source, as the metric is
+        source = inspect.getsource(importlib.import_module(f"glotto_lens.{module}"))
+        changed = source.replace("KANA_SHARE = 0.2", "KANA_SHARE = 0.3")
+        assert changed != source
+        real = inspect.getsource
+        monkeypatch.setattr(
+            evaluate_module.inspect,
+            "getsource",
+            lambda obj: changed if obj is evaluate_module.langid else real(obj),
+        )
+        after = evaluate_module.experiment_identity(path)
+        assert after["answer_language_sha256"] != before["answer_language_sha256"]
+
+
+def test_language_fingerprint_survives_missing_source(monkeypatch):
+    def unavailable(_):
+        raise OSError("no source")
+
+    monkeypatch.setattr(evaluate_module.inspect, "getsource", unavailable)
+    assert len(evaluate_module.language_fingerprint()) == 64
 
 
 def test_metric_fingerprint_survives_missing_source(monkeypatch):

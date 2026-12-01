@@ -143,6 +143,12 @@ class YandexEmbedder:
                     f"embedding model text-search-{kind}: {type(error).__name__}"
                     + (f" (HTTP {status})" if status else "")
                     + (llm.refused_again(waits) if status == 403 else "")
+                    # a wrong folder ID with a valid key is answered 400, not 401 or 403
+                    + (
+                        "; the request was rejected, the folder ID may be wrong"
+                        if status == 400
+                        else ""
+                    )
                     + f". {getattr(error, 'message', '') or ''}".rstrip()
                 ) from error
         if response.usage:

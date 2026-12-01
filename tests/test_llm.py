@@ -215,7 +215,9 @@ def test_network_errors_become_model_errors(monkeypatch):
         model.complete("s", "u")
 
 
-@pytest.mark.parametrize(("status", "hint"), [(429, "wait"), (400, "temperature")])
+@pytest.mark.parametrize(
+    ("status", "hint"), [(429, "wait"), (400, "temperature"), (400, "folder ID may be wrong")]
+)
 def test_error_hints(monkeypatch, status, hint):
     from glotto_lens.llm import ModelError
 

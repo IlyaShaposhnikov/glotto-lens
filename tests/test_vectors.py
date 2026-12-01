@@ -329,6 +329,16 @@ def test_other_http_errors_are_not_waited_for(monkeypatch):
     assert waits == []
 
 
+def test_a_bad_request_points_at_the_folder_id(monkeypatch):
+    from glotto_lens.llm import ModelError
+
+    waits = []
+    embedder = embedder_with([FakeEmbeddingError(400)], monkeypatch, waits)
+    with pytest.raises(ModelError, match=r"HTTP 400\); .*the folder ID may be wrong\. denied"):
+        embedder.embed(["text"], "query")
+    assert waits == []
+
+
 def test_a_hybrid_context_says_so(conn):
     from glotto_lens.context import build_context
 
