@@ -19,6 +19,9 @@ OWN_BLOCKS = (*HEADINGS, "p", "li", "figcaption", *CONTAINERS)
 LINE_BREAKING = frozenset({"p", "div", "li", "ul", "ol", "table", "blockquote", "dl", "dd", "dt"})
 LANGUAGE_LINK = re.compile(r"wals_code_(\w+)")
 VALUE_TABLE = re.compile(r"value-table-(\w+)")
+# Long chapters (143, 144) open with a list of links to their maps under the heading
+# "Table of contents.": the maps have headings and sections of their own.
+NAVIGATION = "tableofcontent"
 
 
 @dataclass(frozen=True)
@@ -111,6 +114,14 @@ def _own_text(element: Tag) -> str:
     return _clean("".join(parts))
 
 
+def _navigation(element: Tag) -> bool:
+    """Whether the element is the table of contents of the chapter or its heading."""
+    if element.get("id") == NAVIGATION or element.find_parent(id=NAVIGATION):
+        return True
+    following = element.find_next_sibling() if element.name in HEADINGS else None
+    return following is not None and following.get("id") == NAVIGATION
+
+
 def _root(html: str) -> Tag:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", XMLParsedAsHTMLWarning)
@@ -125,6 +136,8 @@ def _blocks(root: Tag) -> list[Block]:
         if element.find_parent(CONTAINERS) and element.name != "figcaption":
             continue
         if element.name == "li" and element.find_parent("p"):
+            continue
+        if _navigation(element):  # a heading of its own would label the introduction
             continue
         feature = None
         if element.name in HEADINGS:
@@ -160,8 +173,9 @@ def parse_chapter(html: str) -> list[Block]:
     """Split one chapter into blocks, keeping the heading path of each block.
 
     List items are paragraphs; a paragraph inside an item is a block of its own, and an
-    item inside a paragraph is part of the paragraph. A chapter without any of these
-    elements becomes one paragraph.
+    item inside a paragraph is part of the paragraph. The table of contents of a chapter
+    and its heading are left out: text before the first heading has no section. A chapter
+    without any of these elements becomes one paragraph.
     """
     root = _root(html)
     blocks = _blocks(root)
@@ -171,12 +185,16 @@ def parse_chapter(html: str) -> list[Block]:
 
 
 def _kept(node: NavigableString, root: Tag) -> bool | None:
-    """Whether parse_chapter keeps a text node: True, False, or None for value table rows.
+    """Whether parse_chapter keeps a text node: True, False, or None (left out).
 
     It mirrors parse_chapter: the outermost container decides (an example keeps all its
     text, a table its caption and rows, a figure its caption only); outside containers
-    the text of headings, paragraphs and list items is kept.
+    the text of headings, paragraphs and list items is kept. The table of contents of a
+    chapter and its heading are left out on purpose and count as neither.
     """
+    heading = node.find_parent(list(HEADINGS))
+    if node.find_parent(id=NAVIGATION) or (heading is not None and _navigation(heading)):
+        return None
     containers = [parent for parent in node.parents if parent.name in CONTAINERS]
     if containers:
         outer = containers[-1]
@@ -196,7 +214,8 @@ def text_coverage(html: str) -> tuple[int, list[str]]:
     """Characters of the chapter text that parse_chapter keeps, and the text it loses.
 
     Characters are counted without whitespace. Rows of value tables are left out on
-    purpose (feature cards give the distribution) and count as neither.
+    purpose (feature cards give the distribution) and count as neither, as does the table
+    of contents of a chapter (it repeats the headings of its maps).
     """
     root = _root(html)
     whole_text = not _blocks(root)  # parse_chapter keeps it all as one paragraph

@@ -6,13 +6,15 @@ import pytest
 
 from glotto_lens import context as context_module
 from glotto_lens.context import (
+    Context,
     build_context,
     language_block,
     main,
     related_features,
     render_context,
+    text_citations,
 )
-from glotto_lens.search import search
+from glotto_lens.search import Hit, search
 
 
 @pytest.fixture
@@ -220,3 +222,15 @@ def test_a_top_level_family_and_a_missing_area_are_named_as_such(conn):
     assert "area" not in family and "None" not in family
     basque = language_block(build_context(conn, "feature", "Basque")).splitlines()[0]
     assert "family none (isolate or unclassified); area Eurasia;" in basque
+
+
+def test_a_text_without_a_section_is_named_by_its_chapter():
+    hits = [
+        Hit(1, 2.0, "chapter", "Order of Negative Morpheme and Verb", "", "Intro.", ("u1",), ""),
+        Hit(2, 1.0, "chapter", "Tone", "1. Introduction", "Tones.", ("u2",), ""),
+    ]
+    found = text_citations(Context("negation", hits=hits))
+    assert [citation.title for citation in found] == [
+        "Order of Negative Morpheme and Verb",
+        "Tone / 1. Introduction",
+    ]

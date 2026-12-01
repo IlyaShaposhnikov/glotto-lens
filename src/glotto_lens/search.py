@@ -173,7 +173,8 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Query: {to_match_query(question)}")
     for rank, hit in enumerate(hits, start=1):
         feature = f" ({hit.feature_id})" if hit.feature_id else ""
-        print(f"\n{rank}. [{hit.score:.3g}] {hit.kind}{feature}: {hit.title} / {hit.section}")
+        title = f"{hit.title} / {hit.section}" if hit.section else hit.title
+        print(f"\n{rank}. [{hit.score:.3g}] {hit.kind}{feature}: {title}")
         print("   " + ", ".join(hit.urls))
         print("   " + hit.snippet.replace("\n", " "))
 

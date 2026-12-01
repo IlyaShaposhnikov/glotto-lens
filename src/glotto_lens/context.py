@@ -240,7 +240,8 @@ def text_citations(context: Context) -> list[Citation]:
     for number, hit in enumerate(context.hits, start=1):
         author = context.authors.get(hit.document_id)
         by = f" (by {author})" if author else ""
-        found.append(Citation(f"T{number}", f"{hit.title} / {hit.section}{by}", " ".join(hit.urls)))
+        title = f"{hit.title} / {hit.section}" if hit.section else hit.title  # an introduction
+        found.append(Citation(f"T{number}", f"{title}{by}", " ".join(hit.urls)))
     return found
 
 

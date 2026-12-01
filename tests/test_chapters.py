@@ -127,3 +127,33 @@ def test_text_coverage_counts_only_text_no_block_keeps():
         ["Stray text", "Small heading", "Figure note"],
     )
     assert text_coverage("Just  plain\ntext.") == (len("Justplaintext."), [])
+
+
+TABLE_OF_CONTENTS = """<div id="description">
+<h3><a name="Table_of_contents."></a>Table of contents.</h3>
+<ul class="nav nav-tabs nav-stacked" id="tableofcontent">
+<li><a href="#143A">143A: Order of Negative Morpheme and Verb</a></li>
+<li><a href="#143B">143B: Obligatory Double Negation</a></li></ul>
+<p>This chapter examines negative morphemes.</p>
+<h2>Map 143A: Order of Negative Morpheme and Verb</h2><h3>A1. Defining the values</h3>
+<p>Type 1 is NegV.</p><ul><li>a list item stays</li></ul></div>"""
+
+
+def test_the_table_of_contents_is_left_out():
+    assert [(block.section, block.text) for block in parse_chapter(TABLE_OF_CONTENTS)] == [
+        ("", "This chapter examines negative morphemes."),
+        (
+            "Map 143A: Order of Negative Morpheme and Verb / A1. Defining the values",
+            "Type 1 is NegV.",
+        ),
+        (
+            "Map 143A: Order of Negative Morpheme and Verb / A1. Defining the values",
+            "a list item stays",
+        ),
+    ]
+    kept, lost = text_coverage(TABLE_OF_CONTENTS)  # neither kept nor lost
+    assert lost == []
+    assert kept == len(
+        "Thischapterexaminesnegativemorphemes."
+        "Map143A:OrderofNegativeMorphemeandVerbA1.DefiningthevaluesType1isNegV.alistitemstays"
+    )
