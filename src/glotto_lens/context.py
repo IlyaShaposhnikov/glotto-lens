@@ -12,9 +12,12 @@ Which features to report values for:
   FEATURE_TEXT_LIMIT features are shown as texts; the other features add value lines (one
   short line per feature), not long passages;
 - only when no feature document matches, the chapter of the best chapter text decides.
-Chapter texts found because they mention the language are kept only if their chapter
-describes one of those features; otherwise they are mentions of the language on
-unrelated topics.
+Chapter texts that mention the language are searched only among the chapters of those
+features (before the limit, so mentions on unrelated topics never take the places).
+
+Texts are ordered by BM25 score. With hybrid search, feature scores are ranks (1, 1/2, ...)
+and cannot be sorted together with BM25 scores, so the feature documents come first in the
+order of the pool, then the chapter texts by BM25 score.
 """
 
 import argparse
@@ -52,8 +55,6 @@ CHAPTER_FEATURES = """
     SELECT f.id FROM document_chapters dc
     JOIN features f ON f.chapter_id = dc.chapter_id AND f.source = 'wals'
     WHERE dc.document_id = ? ORDER BY dc.chapter_id, f.rowid"""
-
-DOCUMENT_CHAPTERS = "SELECT chapter_id FROM document_chapters WHERE document_id = ?"
 
 AUTHORS = """
     SELECT c.contributors FROM document_chapters dc JOIN chapters c ON c.id = dc.chapter_id
@@ -100,16 +101,21 @@ class Context:
     search: str = "bm25"  # how the feature pool was ranked: "bm25" or "hybrid"
 
 
-def _merge(*groups: list[Hit]) -> list[Hit]:
-    """Join hit lists, drop repeated passages and order everything by score."""
-    merged, seen = [], set()
+def _join(*groups: list[Hit]) -> list[Hit]:
+    """Join hit lists in their order, dropping repeated documents and passages."""
+    joined, seen = [], set()
     for hit in (hit for group in groups for hit in group):
         key = (hit.title, hit.section, hit.text)
         if hit.document_id in seen or key in seen:
             continue
         seen.update({hit.document_id, key})
-        merged.append(hit)
-    return sorted(merged, key=lambda hit: (-hit.score, hit.document_id))
+        joined.append(hit)
+    return joined
+
+
+def _merge(*groups: list[Hit]) -> list[Hit]:
+    """Join hit lists, drop repeated passages and order everything by score."""
+    return sorted(_join(*groups), key=lambda hit: (-hit.score, hit.document_id))
 
 
 def related_features(conn: sqlite3.Connection, hits: list[Hit]) -> list[str]:
@@ -164,18 +170,22 @@ def build_context(
         pool = search(conn, question, pool_size(), per_feature=True)
         features = related_features(conn, _merge(general, pool))
     # texts only for features whose values are shown
-    found = _merge(general, pool[: min(FEATURE_TEXT_LIMIT, MAX_FEATURES)])
+    feature_texts = pool[: min(FEATURE_TEXT_LIMIT, MAX_FEATURES)]
     context.dropped_features = max(0, len(features) - MAX_FEATURES)
     features = features[:MAX_FEATURES]
 
     rows = [conn.execute(FEATURE, (feature_id,)).fetchone() for feature_id in features]
     chapters = {row[3] for row in rows if row[0] == "wals" and row[3]}
-    mentioning = [
-        hit
-        for hit in (search(conn, question, LANGUAGE_TEXT_LIMIT, glottocode) if glottocode else [])
-        if any(row[0] in chapters for row in conn.execute(DOCUMENT_CHAPTERS, (hit.document_id,)))
-    ]
-    context.hits = _merge(found, mentioning)
+    mentioning = (
+        search(conn, question, LANGUAGE_TEXT_LIMIT, glottocode, chapters=chapters)
+        if glottocode and chapters
+        else []
+    )
+    if embedder is not None:
+        # hybrid feature scores are ranks: the pool's order first, then BM25 for chapters
+        context.hits = _join(feature_texts, _merge(general, mentioning))
+    else:
+        context.hits = _merge(_merge(general, feature_texts), mentioning)
     for hit in context.hits:
         author = conn.execute(AUTHORS, (hit.document_id,)).fetchone()
         if author and hit.kind == "chapter":
@@ -251,11 +261,17 @@ def _language_head(context: Context) -> list[str]:
         if context.language_query:
             return [f"Language: {context.language_query!r} was not found in Glottolog."]
         return []
-    lines = [
-        f"Language: {languoid.name} (glottocode {languoid.glottocode}; "
-        f"family {languoid.family or 'none (isolate or unclassified)'}; "
-        f"area {languoid.macroarea}; {glottolog_url(languoid.glottocode)})"
-    ]
+    if languoid.family:
+        family = languoid.family
+    elif languoid.level == "family":  # a top-level family belongs to no other family
+        family = "none (a top-level family itself)"
+    else:
+        family = "none (isolate or unclassified)"
+    details = [f"glottocode {languoid.glottocode}", f"family {family}"]
+    if languoid.macroarea:
+        details.append(f"area {languoid.macroarea}")
+    details.append(glottolog_url(languoid.glottocode))
+    lines = [f"Language: {languoid.name} ({'; '.join(details)})"]
     if context.other_candidates:
         others = ", ".join(f"{c.name} ({c.glottocode})" for c in context.other_candidates)
         lines.append(f"Other languages matching {context.language_query!r}: {others}")

@@ -436,6 +436,15 @@ def test_experiment_identity_changes_with_the_metric(tmp_path, monkeypatch):
     assert evaluate_module.experiment_identity(path)["metrics_sha256"] != before["metrics_sha256"]
 
 
+@pytest.mark.parametrize("name", ["MENTIONS_LANGUAGE", "IN_CHAPTERS"])
+def test_search_fingerprint_covers_the_filters(monkeypatch, name):
+    from glotto_lens import search
+
+    before = evaluate_module.retrieval_settings()["search_sql_sha256"]
+    monkeypatch.setattr(search, name, getattr(search, name) + " ")
+    assert evaluate_module.retrieval_settings()["search_sql_sha256"] != before
+
+
 def test_report_records_the_pool_really_searched(monkeypatch):
     from glotto_lens import context
 

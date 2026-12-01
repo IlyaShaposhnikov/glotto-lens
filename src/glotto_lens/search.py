@@ -4,6 +4,7 @@ import argparse
 import re
 import sqlite3
 import sys
+from collections.abc import Collection
 from contextlib import closing
 from dataclasses import dataclass
 
@@ -34,6 +35,8 @@ PER_FEATURE = f"""
 MENTIONS_LANGUAGE = (
     "d.id IN (SELECT document_id FROM document_languages WHERE glottocode = :glottocode)"
 )
+# Only texts of the given chapters; {chapters} becomes one named parameter per chapter.
+IN_CHAPTERS = "d.id IN (SELECT document_id FROM document_chapters WHERE chapter_id IN ({chapters}))"
 
 URLS = """
     SELECT c.url FROM document_chapters dc JOIN chapters c ON c.id = dc.chapter_id
@@ -68,6 +71,7 @@ def search(
     glottocode: str | None = None,
     kind: str | None = None,
     per_feature: bool = False,
+    chapters: Collection[str] | None = None,
 ) -> list[Hit]:
     """Return the best-matching documents for the question, ranked by BM25.
 
@@ -76,19 +80,25 @@ def search(
     whole index, so scores of differently filtered searches can be compared.
     With per_feature, only feature documents are searched and each feature brings only its
     best document, so the limit counts features.
+    With chapters, only texts of those chapters are searched (none for an empty collection):
+    the filter is applied before the limit, so the limit counts texts that pass it.
     """
     match = to_match_query(question)
-    if not match:
+    if not match or (chapters is not None and not chapters):
         return []
-    conditions = ["documents_fts MATCH :match"]
-    if glottocode:
-        conditions.append(MENTIONS_LANGUAGE)
     if per_feature:
         kind = "feature"
+    conditions = ["documents_fts MATCH :match"]
+    params = {"match": match, "limit": limit, "glottocode": glottocode, "kind": kind}
+    if glottocode:
+        conditions.append(MENTIONS_LANGUAGE)
+    if chapters is not None:
+        names = {f"chapter_{number}": chapter for number, chapter in enumerate(sorted(chapters))}
+        conditions.append(IN_CHAPTERS.format(chapters=", ".join(f":{name}" for name in names)))
+        params.update(names)
     if kind:
         conditions.append("d.kind = :kind")
     query = (PER_FEATURE if per_feature else SEARCH).format(conditions=" AND ".join(conditions))
-    params = {"match": match, "limit": limit, "glottocode": glottocode, "kind": kind}
     hits = []
     for row in conn.execute(query, params).fetchall():
         document_id, score, kind_, title, section, text, url, snippet, feature_id = row

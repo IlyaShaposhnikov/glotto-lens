@@ -1,5 +1,6 @@
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 
 import pytest
 
@@ -11,6 +12,7 @@ from glotto_lens.context import (
     related_features,
     render_context,
 )
+from glotto_lens.search import search
 
 
 @pytest.fixture
@@ -163,3 +165,58 @@ def test_the_language_block_says_what_was_not_found(conn):
     )
     assert "No feature matched the question." in language_block(build_context(conn, "zzz", "rus"))
     assert language_block(build_context(conn, "feature")) is None
+
+
+def add_chapter_texts(conn, chapter, texts, glottocode):
+    conn.execute("INSERT INTO chapters VALUES (?, 'Other', NULL, NULL, 'https://x/2')", (chapter,))
+    for text in texts:
+        cursor = conn.execute(
+            "INSERT INTO documents (kind, title, section, text, position) "
+            "VALUES ('chapter', 'Other', '1. Other', ?, 0)",
+            (text,),
+        )
+        conn.execute("INSERT INTO document_chapters VALUES (?, ?)", (cursor.lastrowid, chapter))
+        conn.execute("INSERT INTO document_languages VALUES (?, ?)", (cursor.lastrowid, glottocode))
+    conn.execute("INSERT INTO documents_fts (documents_fts) VALUES ('rebuild')")
+
+
+def test_mentions_on_unrelated_chapters_do_not_take_the_places(conn, monkeypatch):
+    texts = [f"Text, text and text {number}." for number in range(3)]
+    add_chapter_texts(conn, "2", texts, "russ1263")
+    unrelated = search(conn, "text", context_module.LANGUAGE_TEXT_LIMIT, "russ1263")
+    assert {hit.text for hit in unrelated} == set(texts)  # they win the language search
+    monkeypatch.setattr(context_module, "TEXT_LIMIT", 0)
+    monkeypatch.setattr(context_module, "FEATURE_TEXT_LIMIT", 0)
+    context = build_context(conn, "text", "Russian")
+    assert "wals:1A" in values(context)
+    assert [(hit.title, hit.text) for hit in context.hits] == [("Chapter", "Russian text.")]
+
+
+def test_hybrid_texts_start_with_the_features_in_the_order_of_the_pool(conn, monkeypatch):
+    from glotto_lens import vectors
+
+    def pool(conn, question, limit, embedder):
+        hits = search(conn, question, limit, per_feature=True)
+        # fused scores are ranks, below the BM25 scores of chapter texts
+        return [replace(hit, score=1e-12 / rank) for rank, hit in enumerate(hits, start=1)]
+
+    monkeypatch.setattr(vectors, "hybrid_features", pool)
+    question = "feature distribution text"
+    expected = [hit.document_id for hit in pool(conn, question, 8, None)][:3]
+    context = build_context(conn, question, "Russian", embedder=object())
+    kinds = [hit.kind for hit in context.hits]
+    assert context.search == "hybrid" and "chapter" in kinds
+    assert kinds == ["feature"] * len(expected) + ["chapter"] * (len(kinds) - len(expected))
+    assert [hit.document_id for hit in context.hits[: len(expected)]] == expected
+    # BM25 alone still orders all texts by score
+    scores = [hit.score for hit in build_context(conn, question, "Russian", embedder=None).hits]
+    assert scores == sorted(scores, reverse=True)
+
+
+def test_a_top_level_family_and_a_missing_area_are_named_as_such(conn):
+    conn.execute("UPDATE languoids SET macroarea = NULL WHERE glottocode = 'indo1319'")
+    family = language_block(build_context(conn, "feature", "Indo-European")).splitlines()[0]
+    assert "family none (a top-level family itself)" in family
+    assert "area" not in family and "None" not in family
+    basque = language_block(build_context(conn, "feature", "Basque")).splitlines()[0]
+    assert "family none (isolate or unclassified); area Eurasia;" in basque

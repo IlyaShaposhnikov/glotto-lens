@@ -648,8 +648,11 @@ def retrieval_settings(embedder=None) -> dict:
         "feature_text_limit": context.FEATURE_TEXT_LIMIT,
         "language_text_limit": context.LANGUAGE_TEXT_LIMIT,
         "max_features": context.MAX_FEATURES,
+        # with the filters: which texts mention the language depends on them too
         "search_sql_sha256": hashlib.sha256(
-            (search.SEARCH + search.PER_FEATURE).encode("utf-8")
+            "".join(
+                (search.SEARCH, search.PER_FEATURE, search.MENTIONS_LANGUAGE, search.IN_CHAPTERS)
+            ).encode("utf-8")
         ).hexdigest(),
         "stopwords": sorted(search.STOPWORDS),
     }
