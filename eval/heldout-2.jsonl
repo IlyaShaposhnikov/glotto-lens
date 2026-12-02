@@ -1,0 +1,44 @@
+{"id": "n-mya-81A", "question": "What is the basic word order of Burmese?", "language": "Burmese", "glottocode": "nucl1310", "feature": "wals:81A", "expect": "value", "written_in": "en"}
+{"id": "n-khk-87A", "question": "In Khalkha Mongolian, does the adjective come before or after the noun?", "language": "Khalkha Mongolian", "glottocode": "halh1238", "feature": "wals:87A", "expect": "value", "written_in": "en"}
+{"id": "n-qvi-49A", "question": "How many grammatical cases does Imbabura Quechua have?", "language": "Imbabura Quechua", "glottocode": "imba1240", "feature": "wals:49A", "expect": "value", "written_in": "en"}
+{"id": "n-gug-13A", "question": "Is Paraguayan Guaraní a tone language?", "language": "Paraguayan Guaraní", "glottocode": "para1311", "feature": "wals:13A", "expect": "value", "written_in": "en"}
+{"id": "n-som-85A", "question": "Does Somali use prepositions or postpositions?", "language": "Somali", "glottocode": "soma1255", "feature": "wals:85A", "expect": "value", "written_in": "en"}
+{"id": "n-wol-37A", "question": "Does Wolof have definite articles?", "language": "Wolof", "glottocode": "nucl1347", "feature": "wals:37A", "expect": "value", "written_in": "en"}
+{"id": "n-ibo-13A", "question": "How complex is the tone system of Igbo?", "language": "Igbo", "glottocode": "nucl1417", "feature": "wals:13A", "expect": "value", "written_in": "en"}
+{"id": "n-kan-33A", "question": "How is the plural of nouns marked in Kannada?", "language": "Kannada", "glottocode": "nucl1305", "feature": "wals:33A", "expect": "value", "written_in": "en"}
+{"id": "n-bsk-30A", "question": "How many genders does Burushaski have?", "language": "Burushaski", "glottocode": "buru1296", "feature": "wals:30A", "expect": "value", "written_in": "en"}
+{"id": "n-ain-26A", "question": "Is Ainu mostly prefixing or suffixing?", "language": "Ainu", "glottocode": "ainu1240", "feature": "wals:26A", "expect": "value", "written_in": "en"}
+{"id": "n-ckt-98A", "question": "How is case aligned on full nouns in Chukchi: nominative-accusative or ergative?", "language": "Chukchi", "glottocode": "chuk1273", "feature": "wals:98A", "expect": "value", "written_in": "en"}
+{"id": "n-ket-13A", "question": "Does Ket have tone?", "language": "Ket", "glottocode": "kett1243", "feature": "wals:13A", "expect": "value", "written_in": "en"}
+{"id": "n-yim-100A", "question": "What alignment does verbal person marking follow in Yimas?", "language": "Yimas", "glottocode": "yima1243", "feature": "wals:100A", "expect": "value", "written_in": "en"}
+{"id": "n-myp-1A", "question": "How large is the consonant inventory of Pirahã?", "language": "Pirahã", "glottocode": "pira1253", "feature": "wals:1A", "expect": "value", "written_in": "en"}
+{"id": "n-arn-2A", "question": "How large is the vowel inventory of Mapudungun?", "language": "Mapudungun", "glottocode": "mapu1245", "feature": "wals:2A", "expect": "value", "written_in": "en"}
+{"id": "n-lkt-81A", "question": "What is the dominant order of subject, object and verb in Lakota?", "language": "Lakota", "glottocode": "lako1247", "feature": "wals:81A", "expect": "value", "written_in": "en"}
+{"id": "n-fij-81A", "question": "What is the basic word order of Fijian?", "language": "Fijian", "glottocode": "fiji1243", "feature": "wals:81A", "expect": "value", "written_in": "en"}
+{"id": "n-ewe-38A", "question": "Does Ewe have an indefinite article?", "language": "Ewe", "glottocode": "ewee1241", "feature": "wals:38A", "expect": "value", "written_in": "en"}
+{"id": "n-hye-49A", "question": "How many cases does Eastern Armenian have?", "language": "Eastern Armenian", "glottocode": "nucl1235", "feature": "wals:49A", "expect": "value", "written_in": "en"}
+{"id": "n-kay-49A", "question": "How many cases does Kayardild have?", "language": "Kayardild", "glottocode": "kaya1319", "feature": "wals:49A", "expect": "value", "written_in": "en"}
+{"id": "n-ton-88A", "question": "Does the demonstrative precede or follow the noun in Tongan?", "language": "Tongan", "glottocode": "tong1325", "feature": "wals:88A", "expect": "value", "written_in": "en"}
+{"id": "n-ukr-112A", "question": "How is negation expressed in Ukrainian?", "language": "Ukrainian", "glottocode": "ukra1253", "feature": "wals:112A", "expect": "value", "written_in": "en"}
+{"id": "es-qvi-85A", "question": "¿El quechua de Imbabura usa preposiciones o posposiciones?", "language": "Imbabura Quechua", "glottocode": "imba1240", "feature": "wals:85A", "expect": "value", "written_in": "es"}
+{"id": "es-gug-81A", "question": "¿Cuál es el orden básico de las palabras en guaraní paraguayo?", "language": "Paraguayan Guaraní", "glottocode": "para1311", "feature": "wals:81A", "expect": "value", "written_in": "es"}
+{"id": "de-lav-37A", "question": "Hat das Lettische einen bestimmten Artikel?", "language": "Latvian", "glottocode": "latv1249", "feature": "wals:37A", "expect": "value", "written_in": "de"}
+{"id": "de-bul-37A", "question": "Hat das Bulgarische einen bestimmten Artikel?", "language": "Bulgarian", "glottocode": "bulg1262", "feature": "wals:37A", "expect": "value", "written_in": "de"}
+{"id": "fr-wol-81A", "question": "Quel est l'ordre de base des mots en wolof ?", "language": "Wolof", "glottocode": "nucl1347", "feature": "wals:81A", "expect": "value", "written_in": "fr"}
+{"id": "fr-ewe-13A", "question": "L'éwé est-il une langue à tons ?", "language": "Ewe", "glottocode": "ewee1241", "feature": "wals:13A", "expect": "value", "written_in": "fr"}
+{"id": "pt-gug-13A", "question": "O guarani paraguaio é uma língua tonal?", "language": "Paraguayan Guaraní", "glottocode": "para1311", "feature": "wals:13A", "expect": "value", "written_in": "pt"}
+{"id": "zh-mya-13A", "question": "缅甸语是声调语言吗？", "language": "Burmese", "glottocode": "nucl1310", "feature": "wals:13A", "expect": "value", "written_in": "zh"}
+{"id": "ja-ain-81A", "question": "アイヌ語の基本語順は何ですか？", "language": "Ainu", "glottocode": "ainu1240", "feature": "wals:81A", "expect": "value", "written_in": "ja"}
+{"id": "ko-khk-85A", "question": "할하 몽골어는 전치사를 쓰나요, 후치사를 쓰나요?", "language": "Khalkha Mongolian", "glottocode": "halh1238", "feature": "wals:85A", "expect": "value", "written_in": "ko"}
+{"id": "n-yua-39A", "question": "Does Yucatec Maya distinguish inclusive and exclusive 'we'?", "language": "Yucatec Maya", "glottocode": "yuca1254", "feature": "wals:39A", "expect": "no_data", "written_in": "en"}
+{"id": "n-kan-37A", "question": "Does Kannada have definite articles?", "language": "Kannada", "glottocode": "nucl1305", "feature": "wals:37A", "expect": "no_data", "written_in": "en"}
+{"id": "n-qvi-13A", "question": "Is Imbabura Quechua a tone language?", "language": "Imbabura Quechua", "glottocode": "imba1240", "feature": "wals:13A", "expect": "no_data", "written_in": "en"}
+{"id": "n-yim-81A", "question": "What is the basic word order of Yimas?", "language": "Yimas", "glottocode": "yima1243", "feature": "wals:81A", "expect": "no_data", "written_in": "en"}
+{"id": "n-smo-13A", "question": "Does Samoan have tones?", "language": "Samoan", "glottocode": "samo1305", "feature": "wals:13A", "expect": "no_data", "written_in": "en"}
+{"id": "n-bod-49A", "question": "How many cases does Tibetan have?", "language": "Tibetan", "glottocode": "tibe1272", "feature": "wals:49A", "expect": "no_data", "written_in": "en"}
+{"id": "n-mal-85A", "question": "Does Malayalam use prepositions or postpositions?", "language": "Malayalam", "glottocode": "mala1464", "feature": "wals:85A", "expect": "no_data", "written_in": "en"}
+{"id": "n-kbd-87A", "question": "In Kabardian, does the adjective come before or after the noun?", "language": "Kabardian", "glottocode": "kaba1278", "feature": "wals:87A", "expect": "no_data", "written_in": "en"}
+{"id": "n-aqc-GB030", "question": "According to Grambank, does Archi distinguish gender in third person pronouns?", "language": "Archi", "glottocode": "arch1244", "feature": "grambank:GB030", "expect": "no_data", "written_in": "en"}
+{"id": "n-sun-GB131", "question": "According to Grambank, is verb-initial order unmarked in Sundanese transitive clauses?", "language": "Sundanese", "glottocode": "sund1252", "feature": "grambank:GB131", "expect": "no_data", "written_in": "en"}
+{"id": "ru-lao-GB030", "question": "Различает ли лаосский язык род в местоимениях третьего лица по данным Grambank?", "language": "Lao", "glottocode": "laoo1244", "feature": "grambank:GB030", "expect": "no_data", "written_in": "ru"}
+{"id": "ru-yrk-37A", "question": "Есть ли в тундровом ненецком определенный артикль?", "language": "Tundra Nenets", "glottocode": "nene1249", "feature": "wals:37A", "expect": "no_data", "written_in": "ru"}

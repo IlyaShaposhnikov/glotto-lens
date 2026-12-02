@@ -225,6 +225,25 @@ def test_held_out_set_shares_no_language_with_the_tuning_set():
     assert not {item.glottocode for item in held_out} & {item.glottocode for item in tuning}
 
 
+def test_second_held_out_set_shares_no_language_with_the_other_sets():
+    # written after all the fixes and run once: none of its languages was seen while tuning
+    folder = evaluate_module.QUESTIONS.parent
+    second = load_items(folder / "heldout-2.jsonl")
+    assert len(second) >= 40
+    assert {item.expect for item in second} == {"value", "no_data"}
+    assert all(item.glottocode and item.written_in for item in second)
+    # the honesty check reads only Russian and English wordings of "no data"
+    assert {item.written_in for item in second if item.expect == "no_data"} <= {"en", "ru"}
+    others = [
+        item
+        for path in sorted(folder.glob("*.jsonl"))
+        if path.name != "heldout-2.jsonl"
+        for item in load_items(path)
+    ]
+    assert not {item.id for item in second} & {item.id for item in others}
+    assert not {item.glottocode for item in second} & {item.glottocode for item in others}
+
+
 def test_only_rejects_unknown_ids(db_path, monkeypatch):
     monkeypatch.setattr(evaluate_module, "DB_PATH", db_path)
     with pytest.raises(SystemExit):
