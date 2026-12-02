@@ -20,6 +20,8 @@ FEATURE_URLS = {
     "grambank": "https://grambank.clld.org/parameters/{}",
 }
 SUMMARY = "summary"
+# Section of a card without a summary: the header and the value distribution only.
+OVERVIEW = "Overview"
 # Bibliography, coder names and cross-links: identical boilerplate that only adds noise.
 SKIPPED_SECTIONS = frozenset(
     {SUMMARY, "further reading", "references", "patron", "patrons", "related features"}
@@ -175,9 +177,8 @@ def load_feature_documents(conn: sqlite3.Connection) -> None:
         distribution = value_distribution(conn, feature_id, RELEASES[source])
         card = "\n\n".join(part for part in (header, summary, distribution) if part)
         url = FEATURE_URLS[source].format(local_id)
-        cursor = conn.execute(
-            INSERT_DOCUMENT, ("feature", name, SUMMARY.title(), card, 0, feature_id, url)
-        )
+        section = SUMMARY.title() if summary else OVERVIEW
+        cursor = conn.execute(INSERT_DOCUMENT, ("feature", name, section, card, 0, feature_id, url))
         if chapter_id:
             conn.execute(
                 "INSERT INTO document_chapters VALUES (?, ?)", (cursor.lastrowid, chapter_id)

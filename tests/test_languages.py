@@ -8,6 +8,7 @@ from glotto_lens.languages import (
     find_languages,
     language_profile,
     load_languoid_facts,
+    load_name_index,
     normalize_name,
 )
 
@@ -31,10 +32,29 @@ def codes(languoids):
         ("Bobo Madaré (Northern)", "bobo madare northern"),
         ("Ёлки-Палки", "елки палки"),
         ("  ", ""),
+        ("Kʼicheʼ", "k iche"),
+        ("K'iche'", "k iche"),
+        ("ʻŌlelo Hawaiʻi", "olelo hawai i"),
+        ("Aꞌingae", "a ingae"),
+        ("на русском языке", "на русском"),
+        ("русским языком", "русским"),
+        ("Языки Кавказа", "кавказа"),
     ],
 )
 def test_normalize_name(name, key):
     assert normalize_name(name) == key
+
+
+@pytest.mark.parametrize("query", ["Kʼicheʼ", "K'iche'", "Kʻicheʻ", "kiche"])
+def test_a_modifier_letter_apostrophe_finds_the_name_written_with_a_plain_one(conn, query):
+    conn.execute(
+        "INSERT INTO languoids (glottocode, name, level) VALUES (?, ?, ?)",
+        ("kich1262", "K'iche'", "language"),
+    )
+    conn.execute("INSERT INTO names VALUES ('kich1262', 'Kiche', 'x', 'en')")
+    conn.execute("DELETE FROM name_index")
+    load_name_index(conn)
+    assert codes(find_languages(conn, query)) == ["kich1262"]
 
 
 def test_alternative_name_in_cyrillic_is_found(conn):
@@ -213,3 +233,8 @@ def test_uncoded_value_with_text_is_kept_but_not_known(conn):
     )
     facts = [fact for fact in language_profile(conn, "russ1263").facts if fact.entry_id == "rus2"]
     assert [(fact.value, fact.known) for fact in facts] == [("free text", False)]
+
+
+def test_known_is_a_bool_not_the_integer_sqlite_returns(conn):
+    facts = language_profile(conn, "russ1263").facts
+    assert facts and all(type(fact.known) is bool for fact in facts)

@@ -12,9 +12,12 @@ Which features to report values for:
   FEATURE_TEXT_LIMIT features are shown as texts; the other features add value lines (one
   short line per feature), not long passages;
 - only when no feature document matches, the chapter of the best chapter text decides.
-Chapter texts found because they mention the language are kept only if their chapter
-describes one of those features; otherwise they are mentions of the language on
-unrelated topics.
+Chapter texts that mention the language are searched only among the chapters of those
+features (before the limit, so mentions on unrelated topics never take the places).
+
+Texts are ordered by BM25 score. With hybrid search, feature scores are ranks (1, 1/2, ...)
+and cannot be sorted together with BM25 scores, so the feature documents come first in the
+order of the pool, then the chapter texts by BM25 score.
 """
 
 import argparse
@@ -32,14 +35,14 @@ from glotto_lens.languages import (
     language_profile,
 )
 from glotto_lens.search import Hit, search
-from glotto_lens.sources import DB_PATH
+from glotto_lens.sources import DB_PATH, MissingDatabase, read_only
 
 TEXT_LIMIT = 5
 FEATURE_TEXT_LIMIT = 3  # of their documents, shown as texts
 LANGUAGE_TEXT_LIMIT = 3
 MAX_FEATURES = 8
 # An embedder (glotto_lens.vectors) turns on hybrid search for the feature pool: BM25 and
-# embeddings fused with RRF. None: BM25 only.
+# embeddings fused as vectors.FUSION says. None: BM25 only.
 EMBEDDER = None
 SETTING = object()  # build_context(embedder=SETTING): use the module's EMBEDDER (the CLI)
 VALUE_URLS = {
@@ -52,8 +55,6 @@ CHAPTER_FEATURES = """
     SELECT f.id FROM document_chapters dc
     JOIN features f ON f.chapter_id = dc.chapter_id AND f.source = 'wals'
     WHERE dc.document_id = ? ORDER BY dc.chapter_id, f.rowid"""
-
-DOCUMENT_CHAPTERS = "SELECT chapter_id FROM document_chapters WHERE document_id = ?"
 
 AUTHORS = """
     SELECT c.contributors FROM document_chapters dc JOIN chapters c ON c.id = dc.chapter_id
@@ -97,18 +98,24 @@ class Context:
     authors: dict[int, str] = field(default_factory=dict)
     evidence: list[FeatureEvidence] = field(default_factory=list)
     dropped_features: int = 0
+    search: str = "bm25"  # how the feature pool was ranked: "bm25" or "hybrid"
 
 
-def _merge(*groups: list[Hit]) -> list[Hit]:
-    """Join hit lists, drop repeated passages and order everything by score."""
-    merged, seen = [], set()
+def _join(*groups: list[Hit]) -> list[Hit]:
+    """Join hit lists in their order, dropping repeated documents and passages."""
+    joined, seen = [], set()
     for hit in (hit for group in groups for hit in group):
         key = (hit.title, hit.section, hit.text)
         if hit.document_id in seen or key in seen:
             continue
         seen.update({hit.document_id, key})
-        merged.append(hit)
-    return sorted(merged, key=lambda hit: (-hit.score, hit.document_id))
+        joined.append(hit)
+    return joined
+
+
+def _merge(*groups: list[Hit]) -> list[Hit]:
+    """Join hit lists, drop repeated passages and order everything by score."""
+    return sorted(_join(*groups), key=lambda hit: (-hit.score, hit.document_id))
 
 
 def related_features(conn: sqlite3.Connection, hits: list[Hit]) -> list[str]:
@@ -150,10 +157,11 @@ def build_context(
     if embedder is not None:
         from glotto_lens.vectors import hybrid_features  # numpy only when it is used
 
-        # Fused scores (about 1/60) cannot be sorted together with BM25 scores (units to
-        # tens), so the pool alone ranks the features, and the general search adds only
-        # chapter texts: its BM25-ranked feature documents would bring back the order the
-        # hybrid pool is there to correct.
+        context.search = "hybrid"
+        # Fused scores (1, 1/2, 1/3, ... for reserved slots; about 1/60 for RRF) cannot be
+        # sorted together with BM25 scores (units to tens), so the pool alone ranks the
+        # features, and the general search adds only chapter texts: its BM25-ranked feature
+        # documents would bring back the order the hybrid pool is there to correct.
         general = search(conn, question, TEXT_LIMIT, kind="chapter")
         pool = hybrid_features(conn, question, pool_size(), embedder)
         features = related_features(conn, [*pool, *general])
@@ -162,18 +170,22 @@ def build_context(
         pool = search(conn, question, pool_size(), per_feature=True)
         features = related_features(conn, _merge(general, pool))
     # texts only for features whose values are shown
-    found = _merge(general, pool[: min(FEATURE_TEXT_LIMIT, MAX_FEATURES)])
+    feature_texts = pool[: min(FEATURE_TEXT_LIMIT, MAX_FEATURES)]
     context.dropped_features = max(0, len(features) - MAX_FEATURES)
     features = features[:MAX_FEATURES]
 
     rows = [conn.execute(FEATURE, (feature_id,)).fetchone() for feature_id in features]
     chapters = {row[3] for row in rows if row[0] == "wals" and row[3]}
-    mentioning = [
-        hit
-        for hit in (search(conn, question, LANGUAGE_TEXT_LIMIT, glottocode) if glottocode else [])
-        if any(row[0] in chapters for row in conn.execute(DOCUMENT_CHAPTERS, (hit.document_id,)))
-    ]
-    context.hits = _merge(found, mentioning)
+    mentioning = (
+        search(conn, question, LANGUAGE_TEXT_LIMIT, glottocode, chapters=chapters)
+        if glottocode and chapters
+        else []
+    )
+    if embedder is not None:
+        # hybrid feature scores are ranks: the pool's order first, then BM25 for chapters
+        context.hits = _join(feature_texts, _merge(general, mentioning))
+    else:
+        context.hits = _merge(_merge(general, feature_texts), mentioning)
     for hit in context.hits:
         author = conn.execute(AUTHORS, (hit.document_id,)).fetchone()
         if author and hit.kind == "chapter":
@@ -228,7 +240,8 @@ def text_citations(context: Context) -> list[Citation]:
     for number, hit in enumerate(context.hits, start=1):
         author = context.authors.get(hit.document_id)
         by = f" (by {author})" if author else ""
-        found.append(Citation(f"T{number}", f"{hit.title} / {hit.section}{by}", " ".join(hit.urls)))
+        title = f"{hit.title} / {hit.section}" if hit.section else hit.title  # an introduction
+        found.append(Citation(f"T{number}", f"{title}{by}", " ".join(hit.urls)))
     return found
 
 
@@ -238,31 +251,63 @@ def citations(context: Context) -> dict[str, Citation]:
     return {citation.label: citation for citation in found}
 
 
-def _language_lines(context: Context) -> list[str]:
+def glottolog_url(glottocode: str) -> str:
+    return f"https://glottolog.org/resource/languoid/id/{glottocode}"
+
+
+def _language_head(context: Context) -> list[str]:
+    """The language, its other candidates and status; or that the language was not found."""
     languoid = context.languoid
     if languoid is None:
         if context.language_query:
-            return [f"Language: {context.language_query!r} was not found in Glottolog.", ""]
+            return [f"Language: {context.language_query!r} was not found in Glottolog."]
         return []
-    lines = [
-        f"Language: {languoid.name} (glottocode {languoid.glottocode}; "
-        f"family {languoid.family or 'none (isolate or unclassified)'}; "
-        f"area {languoid.macroarea}; "
-        f"https://glottolog.org/resource/languoid/id/{languoid.glottocode})"
-    ]
+    if languoid.family:
+        family = languoid.family
+    elif languoid.level == "family":  # a top-level family belongs to no other family
+        family = "none (a top-level family itself)"
+    else:
+        family = "none (isolate or unclassified)"
+    details = [f"glottocode {languoid.glottocode}", f"family {family}"]
+    if languoid.macroarea:
+        details.append(f"area {languoid.macroarea}")
+    details.append(glottolog_url(languoid.glottocode))
+    lines = [f"Language: {languoid.name} ({'; '.join(details)})"]
     if context.other_candidates:
         others = ", ".join(f"{c.name} ({c.glottocode})" for c in context.other_candidates)
         lines.append(f"Other languages matching {context.language_query!r}: {others}")
     for key, value in context.status.items():
         lines.append(f"Glottolog {STATUS_NAMES.get(key, key)}: {value}")
-    lines += ["", f"Values recorded for {languoid.name}:"]
-    for source in value_citations(context):
-        lines.append(f"[{source.label}] {source.title} {source.url}")
+    return lines
+
+
+def _language_notes(context: Context) -> list[str]:
+    """What the value lines do not say: no matching feature, or features left out."""
+    if context.languoid is None:
+        return []
+    lines = []
     if not context.evidence:
         lines.append("No feature matched the question.")
     if context.dropped_features:
         lines.append(f"({context.dropped_features} more related features not shown.)")
-    return [*lines, ""]
+    return lines
+
+
+def language_block(context: Context) -> str | None:
+    """The language part of the context without its [V…] lines, or None when the question
+    named no language: for callers that show the value lines separately (LangChain)."""
+    lines = [*_language_head(context), *_language_notes(context)]
+    return "\n".join(lines) if lines else None
+
+
+def _language_lines(context: Context) -> list[str]:
+    head = _language_head(context)
+    if context.languoid is None:
+        return [*head, ""] if head else []
+    lines = [*head, "", f"Values recorded for {context.languoid.name}:"]
+    for source in value_citations(context):
+        lines.append(f"[{source.label}] {source.title} {source.url}")
+    return [*lines, *_language_notes(context), ""]
 
 
 def render_context(context: Context) -> str:
@@ -290,9 +335,10 @@ def main(argv: list[str] | None = None) -> None:
             from glotto_lens.vectors import default_embedder
 
             EMBEDDER = default_embedder()
-        with closing(sqlite3.connect(DB_PATH)) as conn:
+        with closing(read_only(DB_PATH)) as conn:
             print(render_context(build_context(conn, args.question, args.language)))
-    except RuntimeError as error:  # no vectors or no API key; ModelError is one too
+    except (RuntimeError, MissingDatabase) as error:
+        # no vectors, no API key (ModelError is a RuntimeError too) or no database
         sys.exit(str(error))
 
 

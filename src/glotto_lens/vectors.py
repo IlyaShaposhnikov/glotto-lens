@@ -8,9 +8,10 @@ and a search compares the query with every feature vector: there are a few thous
 numpy handles in milliseconds, so no separate vector database is needed.
 
 Two ways to fuse the rankings of features (FUSION):
-- "slots" (default): the first features of BM25 keep their places, and the last
-  VECTOR_SLOTS places go to the best vector features BM25 did not bring. A feature only
-  the vectors find (WALS 30A for "number of genders noun classes") gets in, and BM25's own
+- "slots" (default): the first limit - VECTOR_SLOTS features of BM25 keep their places,
+  and the last VECTOR_SLOTS places go to the best vector features not already among them
+  (BM25 may rank such a feature lower, past the places it keeps). A feature only the
+  vectors find (WALS 30A for "number of genders noun classes") gets in, and BM25's own
   first choice (WALS 2A for "number of vowel phonemes") cannot be pushed out.
 - "rrf", reciprocal rank fusion: a feature scores 1 / (RRF_K + rank) in each ranking it
   appears in. It needs no score calibration, but it rewards agreement: features both
@@ -29,6 +30,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
@@ -36,9 +38,10 @@ from typing import Protocol
 
 import numpy as np
 
+from glotto_lens import llm
 from glotto_lens.llm import BASE_URL, ModelError, load_env, timeout_seconds
 from glotto_lens.search import Hit, document_hit, search
-from glotto_lens.sources import DATA_DIR, DB_PATH
+from glotto_lens.sources import DATA_DIR, DB_PATH, MissingDatabase, read_write
 
 DIMENSIONS = 256
 # "latest" is the only version AI Studio serves; reports record it, and the vector count
@@ -81,13 +84,19 @@ class YandexEmbedder:
 
     name = "text-search"
 
-    def __init__(self, api_key: str | None = None, folder_id: str | None = None) -> None:
+    def __init__(
+        self,
+        api_key: str | None = None,
+        folder_id: str | None = None,
+        forbidden_waits: tuple[float, ...] | None = None,
+    ) -> None:
         load_env()
         self.timeout = timeout_seconds()
         self.api_key = api_key or os.environ.get("YANDEX_API_KEY")
         self.folder_id = folder_id or os.environ.get("YANDEX_FOLDER_ID")
         if not self.api_key or not self.folder_id:
             raise RuntimeError("Set YANDEX_API_KEY and YANDEX_FOLDER_ID in the .env file")
+        self.forbidden_waits = forbidden_waits  # None: llm.FORBIDDEN_RETRY_SECONDS
         self.tokens = 0
         self._client = None
 
@@ -112,22 +121,36 @@ class YandexEmbedder:
 
     def embed(self, texts: list[str], kind: str) -> list[list[float]]:
         model = f"emb://{self.folder_id}/{DOC_MODEL if kind == 'doc' else QUERY_MODEL}"
-        try:
-            response = self.client.embeddings.create(
-                model=model, input=texts, encoding_format="float"
-            )
-        except Exception as error:
-            status = getattr(error, "status_code", None)
-            if status is None and type(error).__name__ not in (
-                "APIConnectionError",
-                "APITimeoutError",
-            ):
-                raise
-            raise ModelError(
-                f"embedding model text-search-{kind}: {type(error).__name__}"
-                + (f" (HTTP {status})" if status else "")
-                + f". {getattr(error, 'message', '') or ''}".rstrip()
-            ) from error
+        # the same waits as the text models: AI Studio sometimes refuses with a passing 403
+        waits = llm.forbidden_waits(self.forbidden_waits)
+        for wait in (*waits, None):
+            try:
+                response = self.client.embeddings.create(
+                    model=model, input=texts, encoding_format="float"
+                )
+                break
+            except Exception as error:
+                status = getattr(error, "status_code", None)
+                if status == 403 and wait is not None:
+                    time.sleep(wait)
+                    continue
+                if status is None and type(error).__name__ not in (
+                    "APIConnectionError",
+                    "APITimeoutError",
+                ):
+                    raise
+                raise ModelError(
+                    f"embedding model text-search-{kind}: {type(error).__name__}"
+                    + (f" (HTTP {status})" if status else "")
+                    + (llm.refused_again(waits) if status == 403 else "")
+                    # a wrong folder ID with a valid key is answered 400, not 401 or 403
+                    + (
+                        "; the request was rejected, the folder ID may be wrong"
+                        if status == 400
+                        else ""
+                    )
+                    + f". {getattr(error, 'message', '') or ''}".rstrip()
+                ) from error
         if response.usage:
             self.tokens += response.usage.prompt_tokens or 0
         return [item.embedding for item in sorted(response.data, key=lambda item: item.index)]
@@ -269,7 +292,8 @@ def reciprocal_rank_fusion(rankings: list[list[str]], k: int = RRF_K) -> list[tu
     for ranking in rankings:
         for rank, key in enumerate(ranking, start=1):
             scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank)
-    order = {key: i for i, key in enumerate(dict.fromkeys(k for r in rankings for k in r))}
+    first_seen = dict.fromkeys(key for ranking in rankings for key in ranking)
+    order = {key: i for i, key in enumerate(first_seen)}
     return sorted(scores.items(), key=lambda item: (-item[1], order[item[0]]))
 
 
@@ -395,9 +419,11 @@ def main(argv: list[str] | None = None, embedder: Embedder | None = None) -> Non
             print(f"{done}/{total}", flush=True)
 
     try:
-        with closing(sqlite3.connect(DB_PATH)) as conn:
+        with closing(read_write(DB_PATH)) as conn:  # never creates an empty database
             added = embed_documents(conn, embedder, 1, progress)
             counts = coverage(conn, embedder.name)
+    except MissingDatabase as error:
+        sys.exit(str(error))
     except RuntimeError as error:  # no API key, or a failed call (ModelError)
         sys.exit(f"Embedding stopped: {error}. Run again to continue where it stopped.")
     tokens = getattr(getattr(embedder, "embedder", embedder), "tokens", 0)

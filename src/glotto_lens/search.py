@@ -4,11 +4,12 @@ import argparse
 import re
 import sqlite3
 import sys
+from collections.abc import Collection
 from contextlib import closing
 from dataclasses import dataclass
 
 from glotto_lens.cliargs import non_negative
-from glotto_lens.sources import DB_PATH
+from glotto_lens.sources import DB_PATH, MissingDatabase, read_only
 
 STOPWORDS = frozenset(
     "a an and are as at be by do does for from how in is it of on or that the to what "
@@ -34,6 +35,8 @@ PER_FEATURE = f"""
 MENTIONS_LANGUAGE = (
     "d.id IN (SELECT document_id FROM document_languages WHERE glottocode = :glottocode)"
 )
+# Only texts of the given chapters; {chapters} becomes one named parameter per chapter.
+IN_CHAPTERS = "d.id IN (SELECT document_id FROM document_chapters WHERE chapter_id IN ({chapters}))"
 
 URLS = """
     SELECT c.url FROM document_chapters dc JOIN chapters c ON c.id = dc.chapter_id
@@ -68,6 +71,7 @@ def search(
     glottocode: str | None = None,
     kind: str | None = None,
     per_feature: bool = False,
+    chapters: Collection[str] | None = None,
 ) -> list[Hit]:
     """Return the best-matching documents for the question, ranked by BM25.
 
@@ -76,19 +80,25 @@ def search(
     whole index, so scores of differently filtered searches can be compared.
     With per_feature, only feature documents are searched and each feature brings only its
     best document, so the limit counts features.
+    With chapters, only texts of those chapters are searched (none for an empty collection):
+    the filter is applied before the limit, so the limit counts texts that pass it.
     """
     match = to_match_query(question)
-    if not match:
+    if not match or (chapters is not None and not chapters):
         return []
-    conditions = ["documents_fts MATCH :match"]
-    if glottocode:
-        conditions.append(MENTIONS_LANGUAGE)
     if per_feature:
         kind = "feature"
+    conditions = ["documents_fts MATCH :match"]
+    params = {"match": match, "limit": limit, "glottocode": glottocode, "kind": kind}
+    if glottocode:
+        conditions.append(MENTIONS_LANGUAGE)
+    if chapters is not None:
+        names = {f"chapter_{number}": chapter for number, chapter in enumerate(sorted(chapters))}
+        conditions.append(IN_CHAPTERS.format(chapters=", ".join(f":{name}" for name in names)))
+        params.update(names)
     if kind:
         conditions.append("d.kind = :kind")
     query = (PER_FEATURE if per_feature else SEARCH).format(conditions=" AND ".join(conditions))
-    params = {"match": match, "limit": limit, "glottocode": glottocode, "kind": kind}
     hits = []
     for row in conn.execute(query, params).fetchall():
         document_id, score, kind_, title, section, text, url, snippet, feature_id = row
@@ -140,15 +150,19 @@ def main(argv: list[str] | None = None) -> None:
     if (args.per_feature or vector) and args.kind == "chapter":
         parser.error("--per-feature, --hybrid and --vectors-only rank feature documents")
     question = " ".join(args.query)
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    try:
+        conn = read_only(DB_PATH)
+    except MissingDatabase as error:
+        sys.exit(str(error))
+    with closing(conn):
         if vector:
             from glotto_lens import vectors
 
             try:
                 embedder = vectors.default_embedder()
                 vectors.check_ready(conn, embedder.name)  # no silent half-embedded search
-                rank = vectors.hybrid_features if args.hybrid else vectors.vector_features
-                hits = rank(conn, question, args.limit, embedder)
+                rank_features = vectors.hybrid_features if args.hybrid else vectors.vector_features
+                hits = rank_features(conn, question, args.limit, embedder)
             except RuntimeError as error:
                 sys.exit(str(error))
         else:
@@ -159,7 +173,8 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Query: {to_match_query(question)}")
     for rank, hit in enumerate(hits, start=1):
         feature = f" ({hit.feature_id})" if hit.feature_id else ""
-        print(f"\n{rank}. [{hit.score:.3g}] {hit.kind}{feature}: {hit.title} / {hit.section}")
+        title = f"{hit.title} / {hit.section}" if hit.section else hit.title
+        print(f"\n{rank}. [{hit.score:.3g}] {hit.kind}{feature}: {title}")
         print("   " + ", ".join(hit.urls))
         print("   " + hit.snippet.replace("\n", " "))
 

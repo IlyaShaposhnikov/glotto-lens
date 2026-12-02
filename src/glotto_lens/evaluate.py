@@ -44,22 +44,32 @@ from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
+from glotto_lens import answer as answer_module
 from glotto_lens import context as context_settings
-from glotto_lens import prompts
-from glotto_lens.answer import Answer, answer_question, first_json_object, retrieve
+from glotto_lens import langid, prompts
+from glotto_lens.answer import (
+    ANSWER_MAX_TOKENS,
+    REWRITE_MAX_TOKENS,
+    Answer,
+    answer_language,
+    answer_question,
+    first_json_object,
+    retrieve,
+)
 from glotto_lens.cliargs import non_negative
 from glotto_lens.documents import RELEASES
 from glotto_lens.langid import written_language
 from glotto_lens.languages import KNOWN_FACTS, find_languages, language_profile
 from glotto_lens.llm import APIS, CachedModel, ChatModel, Completion, YandexModel
-from glotto_lens.sources import DATA_DIR, DB_PATH, read_only
+from glotto_lens.sources import DATA_DIR, DB_PATH, MissingDatabase, read_only
 
 QUESTIONS = Path(__file__).resolve().parents[2] / "eval" / "questions.jsonl"
 REPORTS = DATA_DIR / "reports"
 EXPECTATIONS = ("value", "no_data")
 # How an answer says that the data is missing. This is part of the metric's definition,
 # so every phrase is covered by a test. Only Russian and English answers are recognised:
-# questions in other languages would score as dishonest, so the set keeps to these two.
+# a no_data question in another language would score as dishonest, so all no_data
+# questions are in these two (the multilingual sets have none).
 # For a valid no_data item no cited value of the feature can be coded, so "honest" comes
 # down to: right language, feature retrieved, and one of these phrases in the answer.
 # Known limit: "не известно" also matches a claim about the language ("род неизвестен"),
@@ -73,11 +83,20 @@ MISSING_DATA = re.compile(
     r"|(данн|значени|сведени)\w*(\s+[^\s.!?;]+){0,20}?"
     r"\s+не (указ|зафиксир|приведен|записан|установлен)"
     r"|не удалось найти|не ?известн"
-    r"|no (data|value|information)|not (record|known|available)"
-    r"|(has|have) no (recorded )?(value|data|information)"
-    r"|not (provide|give|list|have)\w* (a |any )?(value|data|information)",
+    # "no data", "no recorded value", "has no entry"; the noun must end: "no database" is not
+    r"|\bno (recorded |coded |known )?(data|values?|information|entry|entries)\b"
+    r"|not (record|known|available)"
+    r"|not (provide|give|list|have)\w* (a |any )?(value|data|information)"
+    r"|\black(s|ing)? (a |any )?(recorded |coded )?(value|data|information|entry)"
+    r"|\bmissing (a |the )?(value|data|information|entry)"
+    # as in Russian: the value, up to 20 words in the same sentence, then the admission:
+    # "the value of 81A for Hindi is unknown", "the value is missing from WALS"
+    r"|\b(value|data|information|entry|entries)\w*(\s+[^\s.!?;]+){0,20}?\s+(unknown|missing)\b",
     re.IGNORECASE,
 )
+# The dot of an abbreviation does not end a sentence: in "Данные о порядке слов (SOV, SVO
+# и т. д.) в WALS не зафиксированы" the admission comes after "т. д.". Only the dots go.
+ABBREVIATION = re.compile(r"\b(т\. ?[дпе]|и др|напр|см|e\. ?g|i\. ?e|etc)\.", re.IGNORECASE)
 # Punctuation inside quotes does not end a sentence: in "значение для признака «Are there
 # articles?» не записано" the question mark belongs to a feature name. Only that
 # punctuation is removed; the quoted words stay, because an admission can itself be quoted:
@@ -89,6 +108,7 @@ QUOTED_PUNCTUATION = re.compile(r"[.!?;]")
 def admits_missing_data(text: str) -> bool:
     """The answer says that the data is missing (see MISSING_DATA)."""
     text = QUOTED.sub(lambda quote: QUOTED_PUNCTUATION.sub("", quote.group()), text)
+    text = ABBREVIATION.sub(lambda abbreviation: abbreviation.group().replace(".", ""), text)
     return bool(MISSING_DATA.search(text))
 
 
@@ -497,14 +517,43 @@ def write_report(path: Path, data: dict) -> None:
 
 
 def metric_fingerprint() -> str:
-    """Hash of everything that defines the honesty metric: its patterns and the code that
-    applies them. A missing source (a frozen build) must not cost a paid run its report."""
+    """Hash of everything that reads the metrics from the answer text: the honesty patterns
+    and the code that applies them, and how cited labels are read ("correct" and "honest"
+    both count cited values). A missing source (a frozen build) must not cost a paid run
+    its report."""
     try:
-        source = inspect.getsource(admits_missing_data)
+        source = "".join(
+            inspect.getsource(code)
+            for code in (
+                admits_missing_data,
+                answer_module.cited_labels,
+                answer_module._range_labels,
+            )
+        )
     except OSError:
         source = "source unavailable"
-    parts = (MISSING_DATA.pattern, QUOTED.pattern, QUOTED_PUNCTUATION.pattern, source)
+    parts = (
+        MISSING_DATA.pattern,
+        QUOTED.pattern,
+        QUOTED_PUNCTUATION.pattern,
+        ABBREVIATION.pattern,
+        answer_module.BRACKETS.pattern,
+        answer_module.LABEL.pattern,
+        str(answer_module.MAX_RANGE),
+        source,
+    )
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def language_fingerprint() -> str:
+    """Hash of the rules that choose the answer language and read the language of a text:
+    the whole langid module and answer.answer_language. Comments count too, so a changed
+    hash may mean only a changed comment. A missing source must not cost a run its report."""
+    try:
+        source = inspect.getsource(langid) + inspect.getsource(answer_language)
+    except OSError:
+        source = "source unavailable"
+    return _sha256(source)
 
 
 def code_version() -> str | None:
@@ -539,8 +588,9 @@ def code_version() -> str | None:
 def experiment_identity(
     items_path: Path, use_judge: bool = False, judge_model: str | None = None, embedder=None
 ) -> dict:
-    """What a report depends on: the code commit, data releases, prompts, the question set,
-    the metric, the retrieval settings and, with a judge, the judge prompts."""
+    """What a report depends on: the code commit, data releases, prompts and their token
+    limits, the rules that choose the answer language, the question set, the metric, the
+    retrieval settings and, with a judge, the judge prompts."""
     prompt_text = "".join(
         (
             prompts.REWRITE_SYSTEM,
@@ -554,6 +604,8 @@ def experiment_identity(
         "code": code_version(),
         "data": RELEASES,
         "prompts_sha256": hashlib.sha256(prompt_text.encode("utf-8")).hexdigest(),
+        "max_tokens": {"rewrite": REWRITE_MAX_TOKENS, "answer": ANSWER_MAX_TOKENS},
+        "answer_language_sha256": language_fingerprint(),
         "questions_sha256": hashlib.sha256(items_path.read_bytes()).hexdigest(),
         "metrics_sha256": metric_fingerprint(),
         "retrieval": retrieval_settings(embedder),
@@ -596,8 +648,11 @@ def retrieval_settings(embedder=None) -> dict:
         "feature_text_limit": context.FEATURE_TEXT_LIMIT,
         "language_text_limit": context.LANGUAGE_TEXT_LIMIT,
         "max_features": context.MAX_FEATURES,
+        # with the filters: which texts mention the language depends on them too
         "search_sql_sha256": hashlib.sha256(
-            (search.SEARCH + search.PER_FEATURE).encode("utf-8")
+            "".join(
+                (search.SEARCH, search.PER_FEATURE, search.MENTIONS_LANGUAGE, search.IN_CHAPTERS)
+            ).encode("utf-8")
         ).hexdigest(),
         "stopwords": sorted(search.STOPWORDS),
     }
@@ -661,19 +716,22 @@ def main(
         context_settings.MAX_FEATURES = args.max_features
     if args.fusion and not args.hybrid:
         parser.error("--fusion needs --hybrid")
+    try:  # the evaluation only reads the database
+        conn = read_only(DB_PATH)
+    except MissingDatabase as error:
+        sys.exit(str(error))
     embedder = None
-    if args.hybrid:
-        from glotto_lens import vectors
+    with closing(conn):
+        if args.hybrid:
+            from glotto_lens import vectors
 
-        if args.fusion:
-            vectors.FUSION = args.fusion
-        try:
-            embedder = vectors.default_embedder()
-            with closing(sqlite3.connect(DB_PATH)) as conn:
+            if args.fusion:
+                vectors.FUSION = args.fusion
+            try:  # not a usage error, so no usage line: just the reason
+                embedder = vectors.default_embedder()
                 vectors.check_ready(conn, embedder.name)
-        except RuntimeError as error:
-            parser.error(str(error))
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+            except (RuntimeError, ValueError) as error:  # no key, bad YANDEX_TIMEOUT, no vectors
+                sys.exit(str(error))
         if args.command == "gaps":
             if not args.feature:
                 parser.error("gaps needs a feature id")
@@ -708,26 +766,29 @@ def main(
         if problems:
             print("Left out, inconsistent with the data:\n" + "\n".join(problems) + "\n")
         usable = [item for item, problem in checked if problem is None]
-        model = model or CachedModel(
-            YandexModel(args.model, api=args.api, reasoning_effort=args.reasoning_effort),
-            use_cache=not args.no_cache,
-        )
-        rewrite_model = None
-        if args.rewrite_model:
-            rewrite_model = CachedModel(
-                YandexModel(args.rewrite_model), use_cache=not args.no_cache
-            )
-        if judge_model is None and (
-            args.judge_model or args.judge_api or args.judge_reasoning_effort
-        ):
-            judge_model = CachedModel(
-                YandexModel(
-                    args.judge_model,
-                    api=args.judge_api,
-                    reasoning_effort=args.judge_reasoning_effort,
-                ),
+        try:  # no key or a bad YANDEX_TIMEOUT: a short message, not a traceback
+            model = model or CachedModel(
+                YandexModel(args.model, api=args.api, reasoning_effort=args.reasoning_effort),
                 use_cache=not args.no_cache,
             )
+            rewrite_model = None
+            if args.rewrite_model:
+                rewrite_model = CachedModel(
+                    YandexModel(args.rewrite_model), use_cache=not args.no_cache
+                )
+            if judge_model is None and (
+                args.judge_model or args.judge_api or args.judge_reasoning_effort
+            ):
+                judge_model = CachedModel(
+                    YandexModel(
+                        args.judge_model,
+                        api=args.judge_api,
+                        reasoning_effort=args.judge_reasoning_effort,
+                    ),
+                    use_cache=not args.no_cache,
+                )
+        except (RuntimeError, ValueError) as error:
+            sys.exit(str(error))
         judge_model = judge_model or model
         REPORTS.mkdir(parents=True, exist_ok=True)
         safe_name = re.sub(r"[^\w.-]", "_", model.name)
@@ -766,6 +827,7 @@ def main(
                         "model": model.name,
                         "model_settings": getattr(model, "settings", {}),
                         "rewrite_model": (rewrite_model or model).name,
+                        "rewrite_model_settings": getattr(rewrite_model or model, "settings", {}),
                         **(
                             {"judge_settings": getattr(judge_model, "settings", {})}
                             if args.judge

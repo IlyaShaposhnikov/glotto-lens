@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "glotto-lens"
-version = "0.1.0"
+version = "1.1.0"
 description = "Ask questions about the grammar of the world's languages: RAG over Grambank, WALS and Glottolog with verifiable answers"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -22,7 +22,8 @@ glotto-lens = "glotto_lens.cli:main"
 [project.optional-dependencies]
 dev = [
     "pytest>=8",
-    "ruff>=0.6",
+    # pinned: a new ruff release can change formatting or rules and fail CI with no code change
+    "ruff==0.17.5",
 ]
 langchain = [
     "langchain-core>=0.3",

@@ -131,3 +131,13 @@ def test_per_feature_search_keeps_the_best_document_of_each_feature(conn):
         ("grambank:GB1", "Summary"),
         ("wals:1A", "Summary"),
     ]
+
+
+def test_chapter_filter_keeps_only_texts_of_those_chapters(conn):
+    colours = search(conn, "languages", chapters={"132", "133"})
+    assert [hit.section for hit in colours] == ["1. Colours"]
+    assert [hit.title for hit in search(conn, "languages", chapters=["81"])] == [
+        "Order of Subject, Object and Verb"
+    ]
+    assert search(conn, "languages", chapters=[]) == []
+    assert search(conn, "languages", chapters=["1"]) == []

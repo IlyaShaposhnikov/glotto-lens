@@ -253,3 +253,122 @@ def test_the_coded_column_has_one_type(conn):
 def test_evidence_examples_have_distinct_labels():
     labels = [demo.evidence_label(example) for example in demo.EVIDENCE_EXAMPLES]
     assert len(set(labels)) == len(labels) and labels[0] == "Finnish: number of cases"
+
+
+class Refusal(Exception):
+    """An SDK error with an HTTP status, as openai raises it."""
+
+    def __init__(self, status_code):
+        super().__init__("denied")
+        self.status_code, self.message = status_code, "denied"
+
+
+def test_the_demo_does_not_wait_out_a_403(monkeypatch):
+    from types import SimpleNamespace
+
+    from glotto_lens import llm, vectors
+    from glotto_lens.llm import ModelError
+
+    waits = []
+    monkeypatch.setattr(llm, "FORBIDDEN_RETRY_SECONDS", (1, 2))  # the command line still waits
+    monkeypatch.setattr(llm.time, "sleep", waits.append)
+    monkeypatch.setattr(vectors.time, "sleep", waits.append)
+
+    def refuse(**kwargs):
+        raise Refusal(403)
+
+    model = demo.answer_model("deepseek-v4.1-flash", ("key", "folder"))
+    assert model.model.reasoning_effort == "none"
+    model.model._client = SimpleNamespace(responses=SimpleNamespace(create=refuse))
+    with pytest.raises(ModelError, match="HTTP 403") as model_error:
+        model.complete("s", "u")
+    embedder = demo.query_embedder(("key", "folder"))
+    embedder.embedder._client = SimpleNamespace(embeddings=SimpleNamespace(create=refuse))
+    with pytest.raises(ModelError, match="HTTP 403") as embedder_error:
+        embedder.embed(["text"], "query")
+    assert waits == []  # the error comes at once
+    assert "refused again" not in str(model_error.value) + str(embedder_error.value)
+
+
+def test_secrets_of_any_simple_type_reach_the_environment():
+    secrets = {
+        "GLOTTO_LENS_PUBLIC": True,  # TOML: GLOTTO_LENS_PUBLIC = true
+        "GLOTTO_LENS_LOG": False,
+        "YANDEX_TIMEOUT": 90,
+        "GLOTTO_LENS_DB_SHA256": "ab" * 32,
+        "GLOTTO_LENS_TABLE": {"a": 1},  # a [table]: not a setting of ours
+        "OTHER_SECRET": "x",
+    }
+    assert demo.secret_environment(secrets) == {
+        "GLOTTO_LENS_PUBLIC": "1",
+        "GLOTTO_LENS_LOG": "0",
+        "YANDEX_TIMEOUT": "90",
+        "GLOTTO_LENS_DB_SHA256": "ab" * 32,
+    }
+    assert demo.secret_environment({"GLOTTO_LENS_PUBLIC": 1}) == {"GLOTTO_LENS_PUBLIC": "1"}
+
+
+@pytest.mark.parametrize(
+    ("value", "public"),
+    [("1", True), ("True", True), (" true ", True), ("0", False), ("yes", False), ("", False)],
+)
+def test_the_public_mode_accepts_a_boolean_secret(monkeypatch, value, public):
+    monkeypatch.setenv("GLOTTO_LENS_PUBLIC", value)
+    assert demo.is_public() is public
+
+
+def test_source_texts_are_shown_as_they_are():
+    text = "*Kim walk to school.\n*Kim walks the school.\n\nCosts $5 or $6; see [T1](x) 1. a_b"
+    shown = demo.plain(text)
+    assert "\\*Kim walk to school\\.  \n\\*Kim walks" in shown  # stars stay, lines stay lines
+    assert "school\\.\n\nCosts" in shown  # a paragraph stays a paragraph
+    assert "\\$5" in shown and "\\$6" in shown  # no formula between the dollars
+    assert "\\[T1\\]\\(x\\)" in shown and "1\\." in shown and "a\\_b" in shown
+
+
+def test_the_search_line_written_by_the_rewrite_stays_text(conn):
+    rewrite = (
+        '{"language": "![](http://evil.example/p.png)", '
+        '"query": "[click](http://evil.example) www.evil.example"}'
+    )
+    answer = answer_question(conn, ScriptedModel(rewrite, "Нет."), "q", embedder=None)
+    line = demo.search_line(answer)
+    assert line.startswith("Search: “\\[click\\]\\(http\\://evil")
+    assert "](http" not in line and "www.evil" not in line and "\\!\\[\\]" in line
+
+
+def test_two_sessions_downloading_at_once_do_not_collide(db_path, tmp_path, monkeypatch):
+    asset, digest = _asset(db_path, tmp_path)
+    target = tmp_path / "data" / "glottolens.sqlite"
+    real_urlopen = demo.urlopen
+    started, second = [], []
+
+    class Interrupted:
+        """The first session's download: a second session downloads in the middle of it."""
+
+        def __init__(self, response):
+            self.response = response
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            self.response.close()
+
+        def read(self, size):
+            if not started:
+                started.append(True)
+                second.append(demo.fetch_database(asset.as_uri(), digest, target))
+            return self.response.read(size)
+
+    def urlopen(request, timeout):
+        response = real_urlopen(request, timeout=timeout)
+        return response if started else Interrupted(response)
+
+    monkeypatch.setattr(demo, "urlopen", urlopen)
+    assert demo.fetch_database(asset.as_uri(), digest, target) == target
+    assert second == [target] and _documents(target) > 0
+    assert sorted(path.name for path in target.parent.iterdir()) == [
+        "glottolens.sqlite",
+        "glottolens.sqlite.sha256",
+    ]

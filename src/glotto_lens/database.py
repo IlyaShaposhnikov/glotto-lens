@@ -14,11 +14,12 @@ from glotto_lens.sources import (
     GLOTTOLOG,
     SOURCES,
     WALS,
+    ChecksumMismatch,
+    CldfArchive,
     Source,
-    cldf_members,
     download,
+    read_only,
     read_table,
-    read_text,
 )
 
 SCHEMA = """
@@ -33,7 +34,7 @@ CREATE TABLE languoids (
     family_id TEXT,
     parent_language_id TEXT,
     countries TEXT,
-    is_isolate TEXT
+    is_isolate INTEGER  -- 1 or 0; NULL where Glottolog leaves it empty
 );
 CREATE TABLE names (
     glottocode TEXT NOT NULL,
@@ -89,8 +90,9 @@ CREATE TABLE blocks (
 );
 CREATE TABLE block_languages (
     block_id INTEGER NOT NULL REFERENCES blocks (id),
-    glottocode TEXT NOT NULL
-);
+    glottocode TEXT NOT NULL,
+    PRIMARY KEY (block_id, glottocode)
+) WITHOUT ROWID;
 CREATE TABLE documents (
     id INTEGER PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -134,7 +136,6 @@ CREATE INDEX idx_languoids_parent ON languoids (parent_language_id);
 CREATE INDEX idx_blocks_chapter ON blocks (chapter_id);
 CREATE INDEX idx_blocks_feature ON blocks (feature_id);
 CREATE INDEX idx_block_languages_glottocode ON block_languages (glottocode);
-CREATE INDEX idx_block_languages_block ON block_languages (block_id);
 CREATE INDEX idx_documents_feature ON documents (feature_id);
 CREATE INDEX idx_document_chapters_chapter ON document_chapters (chapter_id);
 CREATE INDEX idx_name_index_glottocode ON name_index (glottocode);
@@ -143,6 +144,8 @@ CREATE INDEX idx_name_index_glottocode ON name_index (glottocode);
 REPORT = {
     "Languoids by level": """
         SELECT level, COUNT(*) FROM languoids GROUP BY level ORDER BY 2 DESC""",
+    "Languoids marked as isolates, by level": """
+        SELECT level, COUNT(*) FROM languoids WHERE is_isolate = 1 GROUP BY level""",
     "Source languages: total / without glottocode / unknown to Glottolog": """
         SELECT s.source, COUNT(*), SUM(s.glottocode IS NULL),
                SUM(s.glottocode IS NOT NULL AND l.glottocode IS NULL)
@@ -193,6 +196,9 @@ REPORT = {
         WHERE kind = 'feature' ORDER BY 3 DESC LIMIT 5""",
     "Foreign key violations": """
         SELECT * FROM pragma_foreign_key_check""",
+    "Feature cards by source and section": """
+        SELECT substr(feature_id, 1, instr(feature_id, ':') - 1), section, COUNT(*)
+        FROM documents WHERE kind = 'feature' AND position = 0 GROUP BY 1, 2""",
     "Grambank feature sections (top 15)": """
         SELECT section, COUNT(*) FROM documents WHERE feature_id LIKE 'grambank:%'
         GROUP BY section ORDER BY 2 DESC LIMIT 15""",
@@ -224,6 +230,19 @@ def _number(value: str | None) -> float | None:
     return float(value) if value else None
 
 
+FLAGS = {"true": 1, "false": 0, "1": 1, "0": 0}
+
+
+def _flag(value: str | None, where: str) -> int | None:
+    """A CLDF boolean ("True" / "False") as 1 / 0, empty as NULL; anything else stops the build."""
+    if not value:
+        return None
+    try:
+        return FLAGS[value.strip().lower()]
+    except KeyError:
+        raise ValueError(f"{where}: {value!r} is not a boolean") from None
+
+
 def load_languoids(conn: sqlite3.Connection, archive: Path) -> None:
     """Load the Glottolog languoid list and alternative names."""
     conn.executemany(
@@ -240,7 +259,7 @@ def load_languoids(conn: sqlite3.Connection, archive: Path) -> None:
                 _text(row["Family_ID"]),
                 _text(row["Language_ID"]),
                 _text(row["Countries"]),
-                _text(row["Is_Isolate"]),
+                _flag(row["Is_Isolate"], f"Is_Isolate of {row['ID']}"),
             )
             for row in read_table(archive, "languages.csv")
         ),
@@ -312,7 +331,6 @@ def load_chapters(conn: sqlite3.Connection, archive: Path) -> None:
 
     Blocks keep the source text unchanged; computed numbers live only in documents.
     """
-    members = cldf_members(archive)
     features = {row[0] for row in conn.execute("SELECT id FROM features")}
     glottocodes = dict(
         conn.execute(
@@ -320,62 +338,78 @@ def load_chapters(conn: sqlite3.Connection, archive: Path) -> None:
             "WHERE source = 'wals' AND glottocode IS NOT NULL"
         )
     )
-    for row in read_table(archive, "chapters.csv"):
-        path = f"docs/chapter_{row['ID']}.html"
-        if path not in members:
-            continue
-        page = "supplement" if row["ID"].startswith("s") else "chapter"
-        url = f"https://wals.info/{page}/{row['ID'].removeprefix('s')}"
-        conn.execute(
-            "INSERT INTO chapters VALUES (?, ?, ?, ?, ?)",
-            (row["ID"], row["Name"], _text(row["Contributor"]), _text(row["Citation"]), url),
-        )
-        for position, block in enumerate(parse_chapter(read_text(archive, path))):
-            feature_id = f"wals:{block.feature}" if block.feature else None
-            if feature_id not in features:
-                feature_id = None
-            cursor = conn.execute(
-                "INSERT INTO blocks (chapter_id, position, kind, section, text, feature_id) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (row["ID"], position, block.kind, block.section, block.text, feature_id),
+    with CldfArchive(archive) as cldf:  # one index read for all chapters
+        for row in cldf.table("chapters.csv"):
+            path = f"docs/chapter_{row['ID']}.html"
+            if path not in cldf.members:
+                continue
+            page = "supplement" if row["ID"].startswith("s") else "chapter"
+            url = f"https://wals.info/{page}/{row['ID'].removeprefix('s')}"
+            conn.execute(
+                "INSERT INTO chapters VALUES (?, ?, ?, ?, ?)",
+                (row["ID"], row["Name"], _text(row["Contributor"]), _text(row["Citation"]), url),
             )
-            conn.executemany(
-                "INSERT INTO block_languages VALUES (?, ?)",
-                (
-                    (cursor.lastrowid, glottocodes[code])
-                    for code in block.languages
-                    if code in glottocodes
-                ),
-            )
+            for position, block in enumerate(parse_chapter(cldf.text(path))):
+                feature_id = f"wals:{block.feature}" if block.feature else None
+                if feature_id not in features:
+                    feature_id = None
+                cursor = conn.execute(
+                    "INSERT INTO blocks (chapter_id, position, kind, section, text, feature_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (row["ID"], position, block.kind, block.section, block.text, feature_id),
+                )
+                conn.executemany(  # two WALS codes of one glottocode give one row
+                    "INSERT OR IGNORE INTO block_languages VALUES (?, ?)",
+                    (
+                        (cursor.lastrowid, glottocodes[code])
+                        for code in block.languages
+                        if code in glottocodes
+                    ),
+                )
 
 
 def build(db_path: Path = DB_PATH, archives: dict[str, Path] | None = None) -> Path:
-    """Create the database from scratch; archives are downloaded if not given."""
+    """Create the database from scratch; archives are downloaded if not given.
+
+    The database is built in a partial file next to it and replaces the old one only when
+    complete. On any failure, Ctrl+C included, the partial file is deleted and the old
+    database stays as it was.
+    """
     archives = archives or {source.name: download(source) for source in SOURCES}
     db_path.parent.mkdir(parents=True, exist_ok=True)
     partial = db_path.with_suffix(".part")
-    partial.unlink(missing_ok=True)
-    with closing(sqlite3.connect(partial)) as conn, conn:
-        # The partial file is discarded on failure, so durability can be traded for speed.
-        conn.execute("PRAGMA journal_mode = MEMORY")
-        conn.execute("PRAGMA synchronous = OFF")
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.executescript(SCHEMA)
-        load_languoids(conn, archives[GLOTTOLOG.name])
-        for source in SOURCES:
-            load_structure(conn, source, archives[source.name])
-        load_chapters(conn, archives[WALS.name])
-        load_documents(conn)
-        load_name_index(conn)
-        load_languoid_facts(conn)
-        conn.execute("ANALYZE")
-    partial.replace(db_path)
+    partial.unlink(missing_ok=True)  # left by a build killed before it could clean up
+    try:
+        with closing(sqlite3.connect(partial)) as conn, conn:
+            # The partial file is discarded on failure, so durability can be traded for speed.
+            conn.execute("PRAGMA journal_mode = MEMORY")
+            conn.execute("PRAGMA synchronous = OFF")
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.executescript(SCHEMA)
+            load_languoids(conn, archives[GLOTTOLOG.name])
+            for source in SOURCES:
+                load_structure(conn, source, archives[source.name])
+            load_chapters(conn, archives[WALS.name])
+            load_documents(conn)
+            load_name_index(conn)
+            load_languoid_facts(conn)
+            conn.execute("ANALYZE")
+        try:
+            partial.replace(db_path)
+        except PermissionError as error:  # Windows: the database is open in another program
+            raise PermissionError(
+                f"Could not replace {db_path}: close the programs that have it open (the"
+                " demo, a SQLite viewer) and run 'glotto-lens build' again"
+            ) from error
+    except BaseException:
+        partial.unlink(missing_ok=True)  # the connection is closed by now
+        raise
     return db_path
 
 
 def report(db_path: Path = DB_PATH) -> dict[str, list[tuple]]:
     """Run the sanity-check queries and return their rows by section title."""
-    with closing(sqlite3.connect(db_path)) as conn:
+    with closing(read_only(db_path)) as conn:
         return {title: conn.execute(query).fetchall() for title, query in REPORT.items()}
 
 
@@ -385,7 +419,10 @@ def main(argv: list[str] | None = None) -> None:
         description="Download the pinned releases (once) and build the SQLite database. "
         "All commands use data/ or the directory in GLOTTO_LENS_DATA."
     ).parse_args(argv)
-    path = build()
+    try:
+        path = build()
+    except (PermissionError, ChecksumMismatch) as error:
+        sys.exit(str(error))
     print(f"Built {path} ({path.stat().st_size / 1024 / 1024:.0f} MB)")
     for title, rows in report(path).items():
         print(f"\n{title}")

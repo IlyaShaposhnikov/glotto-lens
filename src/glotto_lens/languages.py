@@ -8,13 +8,22 @@ from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass, field, replace
 
-from glotto_lens.sources import DB_PATH
+from glotto_lens.sources import DB_PATH, MissingDatabase, read_only
 
 PROFILE_SOURCES = ("wals", "grambank")
 STATUS_FEATURES = ("aes", "med")
 UNKNOWN_LABEL = "not known (?)"
-# Words that name the category rather than the language: "Russian language" -> "russian".
-FILLER_WORDS = frozenset({"language", "languages", "lang", "язык", "языка", "языке", "языки"})
+# Words that name the category rather than the language: "Russian language" -> "russian",
+# "на русском языке" -> "на русском"; every case form of the Russian word.
+FILLER_WORDS = frozenset(
+    {"language", "languages", "lang"}
+    | {"язык", "языка", "языку", "языком", "языке"}
+    | {"языки", "языков", "языкам", "языками", "языках"}
+)
+# Modifier letters that stand for an apostrophe or a glottal stop: "Kʼicheʼ" (U+02BC),
+# Hawaiian ʻokina, saltillo. str.isalnum() counts them as letters, so without this list
+# "Kʼicheʼ" would not find "K'iche'", whose ASCII apostrophe is punctuation.
+APOSTROPHES = frozenset("ʹʺʻʼʽʾʿˈˊˋꞋꞌ")
 
 NAME_SOURCES = """
     SELECT glottocode, name, 'glottolog' FROM languoids
@@ -158,6 +167,10 @@ class Fact:
     from_dialect: bool = False
     main: bool = False
 
+    def __post_init__(self) -> None:
+        # SQLite gives 0 and 1; a bool keeps one type per column in tables and JSON
+        object.__setattr__(self, "known", bool(self.known))
+
 
 @dataclass
 class Profile:
@@ -170,11 +183,13 @@ def normalize_name(name: str) -> str:
     """Make a lookup key: no diacritics, case folded, punctuation and filler words dropped.
 
     Removing combining marks also merges letters such as й/и and ё/е; this is intended,
-    since users type them inconsistently.
+    since users type them inconsistently. Apostrophe-like letters count as punctuation.
     """
     decomposed = unicodedata.normalize("NFKD", name.casefold())
     letters = "".join(char for char in decomposed if not unicodedata.combining(char))
-    words = "".join(char if char.isalnum() else " " for char in letters).split()
+    words = "".join(
+        char if char.isalnum() and char not in APOSTROPHES else " " for char in letters
+    ).split()
     return " ".join(word for word in words if word not in FILLER_WORDS)
 
 
@@ -250,7 +265,11 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Look up languages and show their profiles.")
     parser.add_argument("names", nargs="+", help="names, glottocodes, ISO 639-3 or WALS codes")
     args = parser.parse_args(argv)
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    try:
+        conn = read_only(DB_PATH)
+    except MissingDatabase as error:
+        sys.exit(str(error))
+    with closing(conn):
         for query in args.names:
             candidates = find_languages(conn, query)
             print(f"\n=== {query!r} -> key {normalize_name(query)!r}")

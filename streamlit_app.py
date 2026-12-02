@@ -10,7 +10,6 @@ GLOTTO_LENS_DB_URL and GLOTTO_LENS_DB_SHA256 download the built database on firs
 """
 
 import os
-import sqlite3
 from contextlib import closing
 
 import streamlit as st
@@ -18,7 +17,7 @@ import streamlit as st
 from glotto_lens import demo, sources
 from glotto_lens.answer import answer_question, log_answer
 from glotto_lens.context import build_context
-from glotto_lens.llm import CachedModel, ModelError, YandexModel
+from glotto_lens.llm import ModelError
 
 st.set_page_config(page_title="GlottoLens", page_icon="🔎", layout="wide")
 ERRORS = (ModelError, RuntimeError, ValueError)  # ValueError: e.g. a bad YANDEX_TIMEOUT
@@ -26,15 +25,12 @@ NO_SECRETS = (
     FileNotFoundError,
     getattr(st.errors, "StreamlitSecretNotFoundError", FileNotFoundError),
 )
-OUR_SECRETS = ("GLOTTO_LENS_", "YANDEX_")
-
 try:  # our root-level secrets as environment variables, whether or not Streamlit set them
     secrets = dict(st.secrets)
 except NO_SECRETS:  # no secrets file when run locally; a broken one still shows its error
     secrets = {}
-for secret_name, secret_value in secrets.items():
-    if isinstance(secret_value, str) and secret_name.startswith(OUR_SECRETS):
-        os.environ.setdefault(secret_name, secret_value)
+for secret_name, secret_value in demo.secret_environment(secrets).items():
+    os.environ.setdefault(secret_name, secret_value)
 
 
 @st.cache_resource(show_spinner="Downloading the database (first start only)...")
@@ -48,18 +44,6 @@ def database_ready() -> bool:
     if url:
         download_database(url, os.environ.get("GLOTTO_LENS_DB_SHA256", ""))
     return sources.DB_PATH.exists()  # not cached: a database built meanwhile is found
-
-
-# Built per request, never cached across sessions: they hold the visitor's key.
-def model(name: str, key: tuple[str, str]):
-    effort = "none" if name in demo.NO_REASONING else None
-    return CachedModel(YandexModel(name, api_key=key[0], folder_id=key[1], reasoning_effort=effort))
-
-
-def embedder(key: tuple[str, str]):
-    from glotto_lens.vectors import CachedEmbedder, YandexEmbedder
-
-    return CachedEmbedder(YandexEmbedder(api_key=key[0], folder_id=key[1]))
 
 
 def close(*wrappers) -> None:
@@ -87,16 +71,13 @@ def show_evidence(context) -> None:
         st.info("No language recognised, so no values: only passages.")
     for item in demo.text_items(context):
         with st.expander(f"[{item['label']}] {item['title']}"):
-            st.write(item["text"])
+            st.markdown(demo.plain(item["text"]))  # a source text, not Markdown
             if item["url"]:
                 st.markdown(f"[{item['url']}]({item['url']})")
 
 
 def show_answer(answer, name: str) -> None:
-    line = f"Search: “{answer.rewrite.query}”, about: {answer.rewrite.language}"
-    if answer.rewrite.question_language:
-        line += f" · answer in: {answer.rewrite.question_language}"
-    st.caption(line)
+    st.caption(demo.search_line(answer))
     st.markdown(demo.linked_answer(answer))
     for warning in demo.warnings(answer):
         st.warning(warning)
@@ -193,11 +174,11 @@ with ask_tab:
         else:
             answer_model = search = None
             try:  # building the models reads YANDEX_TIMEOUT, which can be invalid
-                answer_model = model(name, key)
-                search = embedder(key) if hybrid else None
+                answer_model = demo.answer_model(name, key)
+                search = demo.query_embedder(key) if hybrid else None
                 with (
                     st.spinner("Searching and answering..."),
-                    closing(sqlite3.connect(sources.DB_PATH)) as conn,
+                    closing(sources.read_only(sources.DB_PATH)) as conn,
                 ):
                     answer = answer_question(
                         conn, answer_model, question, ask_language or None, embedder=search
@@ -241,8 +222,8 @@ with evidence_tab:
     elif rerun:
         search = None
         try:
-            search = embedder(key) if use_vectors else None
-            with closing(sqlite3.connect(sources.DB_PATH)) as conn:
+            search = demo.query_embedder(key) if use_vectors else None
+            with closing(sources.read_only(sources.DB_PATH)) as conn:
                 context = build_context(conn, query, evidence_language or None, embedder=search)
             st.session_state.evidence_result = (context, use_vectors)
         except ERRORS as error:

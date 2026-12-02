@@ -21,10 +21,23 @@ CACHE_VERSION = 2
 USAGE_LOG = DATA_DIR / "llm_usage.jsonl"
 TIMEOUT_SECONDS = 60  # default; YANDEX_TIMEOUT overrides it, reasoning models are slower
 MAX_RETRIES = 2
-# AI Studio sometimes answers 403 for a model the key can use, then serves the same request a
-# little later (seen in long eval runs); the SDK does not retry 403, so these waits do
-FORBIDDEN_RETRY_SECONDS = (5, 15, 30)
 APIS = ("responses", "chat")  # Responses API or Chat Completions; models differ in support
+# AI Studio sometimes answers 403 for a model the key can use, then serves the same request a
+# little later (seen in long eval runs); the SDK does not retry 403, so these waits do.
+# A model or embedder built with forbidden_waits=() fails at once (the demo: a visitor whose
+# key has no access should not wait almost a minute for the error).
+FORBIDDEN_RETRY_SECONDS = (5, 15, 30)
+
+
+def forbidden_waits(waits: tuple[float, ...] | None) -> tuple[float, ...]:
+    """The waits before repeating a request refused with HTTP 403: the given ones, or by
+    default FORBIDDEN_RETRY_SECONDS (read at call time, so tests and callers can change it)."""
+    return FORBIDDEN_RETRY_SECONDS if waits is None else tuple(waits)
+
+
+def refused_again(waits: tuple[float, ...]) -> str:
+    """The note on a lasting 403 that says how long was waited, or nothing if no wait."""
+    return f" (refused again after waits of {waits} s)" if waits else ""
 
 
 class ModelError(RuntimeError):
@@ -66,11 +79,12 @@ def load_env(path: Path = Path(".env")) -> None:
     """Read KEY=VALUE lines into os.environ without overriding variables already set.
 
     The file is looked up in the current directory, so commands run from the project root.
-    Supported: blank lines, lines starting with #, values in single or double quotes.
+    Supported: blank lines, lines starting with #, values in single or double quotes, and
+    a UTF-8 byte order mark (Notepad's "UTF-8 with BOM"), which would hide the first key.
     """
     if not path.exists():
         return
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -108,6 +122,7 @@ class YandexModel:
         folder_id: str | None = None,
         api: str | None = None,
         reasoning_effort: str | None = None,
+        forbidden_waits: tuple[float, ...] | None = None,
     ) -> None:
         load_env()  # before reading any setting, so values from .env count
         self.timeout = timeout_seconds()
@@ -121,6 +136,7 @@ class YandexModel:
             raise ValueError(f"api must be one of {APIS}, not {self.api!r}")
         # None: the model's default. DeepSeek and Qwen reason by default; "none" turns it off
         self.reasoning_effort = reasoning_effort or os.environ.get("YANDEX_REASONING_EFFORT")
+        self.forbidden_waits = forbidden_waits  # None: FORBIDDEN_RETRY_SECONDS
         self._client = None
 
     @property
@@ -147,7 +163,7 @@ class YandexModel:
         self, system: str, user: str, *, temperature: float = 0.0, max_tokens: int = 1500
     ) -> Completion:
         call = self._chat if self.api == "chat" else self._responses
-        for wait in (*FORBIDDEN_RETRY_SECONDS, None):
+        for wait in (*forbidden_waits(self.forbidden_waits), None):
             try:
                 return call(system, user, temperature, max_tokens)
             except Exception as error:
@@ -182,7 +198,7 @@ class YandexModel:
                 f" not be served through this API; try --api {other}"
             )
             if status == 403:
-                text += f" (refused again after waits of {FORBIDDEN_RETRY_SECONDS} s)"
+                text += refused_again(forbidden_waits(self.forbidden_waits))
         elif status == 404:
             text += ". Check the model name in the AI Studio model list"
         elif status == 429:
@@ -190,7 +206,7 @@ class YandexModel:
         elif status == 400:
             text += (
                 ". The request was rejected; some models do not accept every temperature or"
-                " max_tokens value"
+                " max_tokens value, or the folder ID may be wrong"
             )
         details = getattr(error, "message", "") or ""
         return f"{text}. {details}".strip()
@@ -239,23 +255,30 @@ class YandexModel:
             **extra,
         )
         choice = response.choices[0]
-        text = choice.message.content
-        if not text:
-            raise RuntimeError(f"The model returned no text (finish reason {choice.finish_reason})")
-        usage = getattr(response, "usage", None)
         reason = choice.finish_reason
+        finished = reason in (None, "stop")
+        text = choice.message.content or ""
+        if not text and finished:
+            raise RuntimeError(f"The model returned no text (finish reason {reason})")
+        # as in _responses: a reasoning model can spend the whole budget before any text
+        usage = getattr(response, "usage", None)
         return Completion(
             text=text,
             model=self.name,
             input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
             output_tokens=getattr(usage, "completion_tokens", 0) or 0,
-            complete=reason in (None, "stop"),
-            stop_reason=None if reason in (None, "stop") else reason,
+            complete=finished,
+            stop_reason=None if finished else reason,
         )
 
 
 class CachedModel:
-    """Wrap a model: identical requests are answered from disk, real calls are logged."""
+    """Wrap a model: identical requests are answered from disk, real calls are logged.
+
+    Only finished replies are cached. A reply cut off by the token limit is returned and
+    logged, but the next identical request calls the model again; an older cache file with
+    such a reply counts as a miss. A higher limit is a new key anyway.
+    """
 
     def __init__(
         self,
@@ -297,19 +320,21 @@ class CachedModel:
         api = getattr(self.model, "api", "responses")
         effort = getattr(self.model, "reasoning_effort", None)
         # settings join the key only when they are not the default, so older entries stay valid
-        parts = (BASE_URL, self.name, system, user, temperature, max_tokens)
+        # float(): 0 and 0.0 are one setting (json.dumps would tell them apart)
+        parts = (BASE_URL, self.name, system, user, float(temperature), max_tokens)
         extra = (*(() if api == "responses" else (api,)), *(() if effort is None else (effort,)))
         path = self._path(*parts, *extra)
-        if self.use_cache and (cached := self._read(path)):
+        if self.use_cache and (cached := self._read(path)) and cached.complete:
             return cached
         completion = self.model.complete(
             system, user, temperature=temperature, max_tokens=max_tokens
         )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        partial = path.with_suffix(".part")
-        record = {"version": CACHE_VERSION, **asdict(completion)}
-        partial.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-        partial.replace(path)
+        if completion.complete:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            partial = path.with_suffix(".part")
+            record = {"version": CACHE_VERSION, **asdict(completion)}
+            partial.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+            partial.replace(path)
         self.usage_log.parent.mkdir(parents=True, exist_ok=True)
         with self.usage_log.open("a", encoding="utf-8") as log:
             record = {"time": time.time(), **asdict(completion)}

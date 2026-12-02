@@ -92,3 +92,25 @@ def test_non_negative_message_names_the_value():
     for text in ("-1", "abc"):
         with pytest.raises(argparse.ArgumentTypeError, match=repr(text)):
             non_negative(text)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["lang", "Russian"],
+        ["search", "word order"],
+        ["evidence", "word order", "-l", "Russian"],
+        ["ask", "Сколько падежей в финском?"],
+        ["eval", "check"],
+    ],
+)
+def test_commands_without_a_database_say_to_build_it(argv, tmp_path, monkeypatch):
+    from importlib import import_module
+
+    path = tmp_path / "glottolens.sqlite"
+    module = import_module(f"glotto_lens.{cli.COMMANDS[argv[0]][0]}")
+    monkeypatch.setattr(module, "DB_PATH", path)
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(argv)
+    assert "run 'glotto-lens build' first" in str(exit_info.value.code)
+    assert not path.exists()  # sqlite3.connect would have left an empty file here

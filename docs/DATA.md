@@ -7,7 +7,7 @@ the grammars and sound systems of the world's languages. They are published as
 [CLDF](https://cldf.clld.org) datasets: CSV tables with a common structure (languages,
 parameters, codes, values) and an explicit link from every value to its source. All
 figures below are counted in the database GlottoLens builds from the pinned releases, at
-commit `23c957e`; the document counts also depend on how GlottoLens splits the texts.
+commit `c63ddf3`; the document counts also depend on how GlottoLens splits the texts.
 
 | | Glottolog v5.4 | WALS v2020.6 | Grambank v1.0.3 |
 |---|---|---|---|
@@ -47,7 +47,10 @@ pairs are filled. Russian has 156 values. WALS uses its own language codes; 17 l
 with values have no glottocode, so they cannot be found by name.
 
 The chapters are the richest text in the project: GlottoLens splits them into 4,888 blocks
-and uses them as passages that explain what a feature means.
+(paragraphs, examples, tables and figure captions) and uses them as passages that explain
+what a feature means. Examples are kept whole, with their glosses and translations, and
+tables keep their captions; the table of contents that opens a few long chapters is left
+out, since their maps follow under their own headings.
 
 ## Grambank: the questionnaire
 
@@ -69,7 +72,9 @@ WALS line, with a link to the exact datapoint.
 
 ## How it is stored
 
-`glotto-lens build` downloads the three releases and writes one SQLite file:
+`glotto-lens build` downloads the three releases, checks each archive against the pinned
+hash of its `cldf/` files (the folder the build reads, so a repacked archive with the same
+files still passes), and writes one SQLite file:
 
 - `languoids`, `names`, `source_languages`: Glottolog entries, their names, and the WALS
   and Grambank language codes mapped to glottocodes;
@@ -77,9 +82,12 @@ WALS line, with a link to the exact datapoint.
   with the source's own language code and a comment where the source gives one;
 - `chapters`, `blocks`: WALS chapters split into sections and paragraphs, with the
   languages each block mentions;
-- `documents` and the full-text index: what search sees, 1,837 chapter passages and 863
+- `documents` and the full-text index: what search sees, 1,838 chapter passages and 863
   feature documents (feature descriptions, Grambank coding procedures and examples, value
-  distributions). With hybrid search the feature documents also get vectors.
+  distributions). Each feature has a card: its title, the chapter and authors for WALS, a
+  summary where the source gives one, and the value distribution; WALS cards have no
+  summary, so their section is "Overview", and Grambank cards are "Summary". With hybrid
+  search the feature documents also get vectors.
 
 ## What this means for answers
 

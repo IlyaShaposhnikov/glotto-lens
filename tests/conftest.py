@@ -29,6 +29,8 @@ def archives(tmp_path):
         ]
     }
     languoids["russ1263"]["ISO639P3code"] = "rus"
+    languoids["russ1263"]["Is_Isolate"] = "False"
+    languoids["basq1248"]["Is_Isolate"] = "True"
     languoids["basq9999"]["Language_ID"] = "basq1248"
     languoids["tuln1234"]["Language_ID"] = "tula1234"
     glottolog = structure(list(languoids.values()), "aes", [("russ1263", "1")])

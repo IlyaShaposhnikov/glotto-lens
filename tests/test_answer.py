@@ -9,6 +9,7 @@ from glotto_lens.answer import (
     Rewrite,
     answer_question,
     cited_labels,
+    label_spans,
     main,
     mark_invalid,
     parse_rewrite,
@@ -91,6 +92,28 @@ def test_invented_labels_are_reported_and_marked_in_the_text(conn):
 )
 def test_cited_labels_reads_single_and_listed_labels(text, labels):
     assert cited_labels(text) == labels
+
+
+@pytest.mark.parametrize(
+    ("text", "labels"),
+    [
+        ("Other values [V2–V5].", ["V2", "V3", "V4", "V5"]),
+        ("Other values [V2-4] and [T1 — T2].", ["V2", "V3", "V4", "T1", "T2"]),
+        ("Mixed [v 6 – v 7; T3].", ["V6", "V7", "T3"]),
+        ("A list, not a range [V1–T3].", ["V1", "T3"]),
+        ("Backwards or too long [V5–V2] [V1–V900].", ["V5", "V2", "V1", "V900"]),
+        ("Words ending in t or v [at 3 sites] [Kiev 2] [V1].", ["V1"]),
+        ("Written together [V1V2].", ["V1", "V2"]),
+    ],
+)
+def test_cited_labels_reads_ranges_and_skips_word_endings(text, labels):
+    assert cited_labels(text) == labels
+
+
+def test_a_range_is_linked_at_its_written_ends():
+    text = "See [V2–V4] and [v 1-3]."
+    spans = [(text[start:end], label) for start, end, label in label_spans(text)]
+    assert spans == [("V2", "V2"), ("V4", "V4"), ("v 1", "V1"), ("3", "V3")]
 
 
 def test_mark_invalid_leaves_valid_labels_alone():
@@ -235,6 +258,41 @@ def test_retrieval_and_an_explicit_language_keep_the_question_language(conn):
     assert found.question_language == "Portuguese" and found.language == "Russian"
 
 
+@pytest.mark.parametrize(
+    ("question", "named", "expected"),
+    [
+        # function words misread these as English, Italian, French: the rewrite step's name stands
+        ("Is de woordvolgorde in het Baskisch SOV of is die vrij?", "Dutch", "Dutch"),
+        ("Czy język rosyjski ma rodzajniki określone i ile ma przypadków?", "Polish", "Polish"),
+        ("Quin és l'ordre bàsic de les paraules en basc?", "Catalan", "Catalan"),
+        # a name the reading knows is still overruled, in any case
+        ("Quantos gêneros gramaticais tem o russo?", "spanish", "Portuguese"),
+        ("In italiano l'aggettivo viene prima o dopo il nome?", "Spanish", "Italian"),
+        # without a name the reading is all there is
+        ("Is de woordvolgorde in het Baskisch SOV of is die vrij?", None, "English"),
+        # a writing system used by one language here is not a guess from function words
+        ("日语的基本语序是什么？", "Japanese", "Chinese"),
+        ("日语的基本语序是什么？", "Cantonese", "Chinese"),
+    ],
+)
+def test_the_rewrite_step_names_latin_languages_the_reading_does_not_know(
+    question, named, expected
+):
+    from glotto_lens.answer import answer_language
+
+    rewrite = Rewrite("Basque", "q", question_language=named)
+    assert answer_language(question, rewrite) == expected
+
+
+def test_a_dutch_question_is_answered_in_dutch(conn):
+    rewrite = '{"language": "Basque", "query": "feature", "question_language": "Dutch"}'
+    model = ScriptedModel(rewrite, "Ja [V1].")
+    question = "Is de woordvolgorde in het Baskisch SOV of is die vrij?"
+    answer = answer_question(conn, model, question, embedder=None)
+    assert answer.rewrite.question_language == "Dutch"
+    assert model.prompts[-1][1].endswith("write the answer in Dutch.")
+
+
 def test_no_answer_language_when_neither_source_names_one():
     from glotto_lens.answer import answer_language
 
@@ -248,3 +306,37 @@ def test_a_confident_question_language_reaches_the_log(db_path, tmp_path, monkey
     main(["Quantos gêneros tem o russo?"], model=model)
     record = json.loads((tmp_path / "answers.jsonl").read_text(encoding="utf-8"))
     assert record["rewrite"]["question_language"] == "Portuguese"
+
+
+@pytest.mark.parametrize(
+    "environment, message",
+    [({}, "YANDEX_API_KEY"), ({"YANDEX_TIMEOUT": "soon"}, "YANDEX_TIMEOUT")],
+)
+def test_ask_without_a_usable_key_gives_a_short_message(
+    db_path, tmp_path, monkeypatch, environment, message
+):
+    monkeypatch.chdir(tmp_path)  # no .env here
+    monkeypatch.setattr(answer_module, "DB_PATH", db_path)
+    for name in ("YANDEX_API_KEY", "YANDEX_FOLDER_ID", "YANDEX_TIMEOUT"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["Сколько падежей?"])
+    assert message in str(exit_info.value.code)
+
+
+def test_the_log_names_the_rewrite_model_and_the_search_mode(conn, tmp_path):
+    from glotto_lens.answer import log_answer
+
+    rewriter = ScriptedModel('{"language": "Russian", "query": "feature"}')
+    rewriter.name = "rewriter"
+    model = ScriptedModel("Ответ [V1].")
+    result = answer_question(conn, model, "q", rewrite_model=rewriter, embedder=None)
+    log_answer(result, model.name, tmp_path / "answers.jsonl")
+    record = json.loads((tmp_path / "answers.jsonl").read_text(encoding="utf-8"))
+    assert (record["model"], record["rewrite_model"], record["search"]) == (
+        "scripted",
+        "rewriter",
+        "bm25",
+    )

@@ -1,6 +1,10 @@
 """Download the latest releases of the source datasets and print what is inside.
 
-Exploration helper: run once, read the output, then design the loader.
+Exploration helper: run once, read the output, then design the loader. Archives are saved
+where the build looks for them (sources.RAW_DIR, under GLOTTO_LENS_DATA if set) and with the
+same names and URLs, through sources.download: when the latest release is the pinned one,
+the build reuses the archive (checked against the pinned hash of its files), and an interrupted
+download leaves no broken file behind. A newer release has no pinned hash to check.
 """
 
 import csv
@@ -9,13 +13,13 @@ import json
 import sys
 import zipfile
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from glotto_lens.sources import SOURCES
+from glotto_lens.sources import RAW_DIR, SOURCES, download
 
-RAW_DIR = Path("data/raw")
 HEADERS = {"Accept": "application/vnd.github+json", "User-Agent": "glotto-lens"}
 API = "https://api.github.com/repos"
 
@@ -25,26 +29,18 @@ def get_json(url: str):
         return json.load(response)
 
 
-def latest_release(repo: str) -> tuple[str, str]:
-    """Return (tag, zipball_url) of the latest release, falling back to the newest tag."""
+def latest_release(repo: str) -> str:
+    """The tag of the latest release.
+
+    There is no fallback to the first tag of /tags: GitHub does not promise to list tags
+    newest first, and all three sources publish releases.
+    """
     try:
-        release = get_json(f"{API}/{repo}/releases/latest")
-        return release["tag_name"], release["zipball_url"]
+        return get_json(f"{API}/{repo}/releases/latest")["tag_name"]
     except HTTPError as error:
-        if error.code != 404:
-            raise
-    tag = get_json(f"{API}/{repo}/tags")[0]
-    return tag["name"], tag["zipball_url"]
-
-
-def download(url: str, target: Path) -> None:
-    if target.exists():
-        print(f"  cached: {target}", file=sys.stderr)
-        return
-    print(f"  downloading: {target}", file=sys.stderr)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with urlopen(Request(url, headers=HEADERS), timeout=300) as response:
-        target.write_bytes(response.read())
+        if error.code == 404:
+            sys.exit(f"{repo} has no releases: look for its newest tag by hand")
+        raise
 
 
 def describe(name: str, tag: str, archive: Path) -> None:
@@ -77,11 +73,15 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     csv.field_size_limit(2**31 - 1)
     for source in SOURCES:
-        tag, url = latest_release(source.repo)
+        tag = latest_release(source.repo)
         status = "pinned" if tag == source.tag else f"pinned is {source.tag}"
         print(f"{source.name}: latest {tag} ({status})", file=sys.stderr)
-        archive = RAW_DIR / f"{source.name}-{tag}.zip"
-        download(url, archive)
+        latest = replace(
+            source, tag=tag, cldf_sha256=source.cldf_sha256 if tag == source.tag else None
+        )
+        target = RAW_DIR / latest.filename
+        print(f"  {'cached' if target.exists() else 'downloading'}: {target}", file=sys.stderr)
+        archive = download(latest, RAW_DIR)
         describe(source.name, tag, archive)
 
 

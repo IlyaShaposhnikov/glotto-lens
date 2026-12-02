@@ -30,13 +30,17 @@ from glotto_lens.context import (
     render_context,
 )
 from glotto_lens.documents import RELEASES
-from glotto_lens.langid import confident_language
+from glotto_lens.langid import BY_FUNCTION_WORDS, NAMES, confident_language
 from glotto_lens.llm import APIS, CachedModel, ChatModel, Completion, ModelError, YandexModel
-from glotto_lens.sources import DATA_DIR, DB_PATH
+from glotto_lens.sources import DATA_DIR, DB_PATH, MissingDatabase, read_only
 
 ANSWER_LOG = DATA_DIR / "answers.jsonl"
 BRACKETS = re.compile(r"\[([^\[\]]+)\]")
-LABEL = re.compile(r"[VT]\s?\d+", re.IGNORECASE)
+# V1, v 1, or a range V2–V5 (also V2-5); not a letter that ends a word: [at 3 sites] has no T3
+LABEL = re.compile(
+    r"(?<![^\W\d_])([VT])\s?(\d+)(?:\s*[-–—]\s*(?P<last>(?:\1\s?)?(\d+)))?", re.IGNORECASE
+)
+MAX_RANGE = 50  # a longer "range" is read as its two ends only
 NO_LANGUAGE = frozenset({"null", "none", "unknown", "n/a", "na", "-", "нет"})
 
 
@@ -119,10 +123,25 @@ def language_name(value) -> str | None:
     return value
 
 
+KNOWN_LANGUAGES = frozenset(name.casefold() for name in NAMES.values())
+
+
 def answer_language(question: str, rewrite: Rewrite) -> str | None:
     """The language to answer in: read from the question itself when it is unambiguous,
-    otherwise as the rewrite step named it."""
-    return confident_language(question) or rewrite.question_language
+    otherwise as the rewrite step named it.
+
+    The reading wins over the rewrite step, which took Portuguese and Italian for Spanish
+    and a Chinese question about Japanese for Japanese. But function words read a Dutch,
+    Catalan or Polish question as English, French or Italian: when the rewrite step names
+    a language the reading does not know, that name stands against such a reading.
+    """
+    named = rewrite.question_language
+    read = confident_language(question)
+    if read is None:
+        return named
+    if read in BY_FUNCTION_WORDS and named and named.casefold() not in KNOWN_LANGUAGES:
+        return named
+    return read
 
 
 def answer_prompt(question: str, context: Context, question_language: str | None) -> str:
@@ -136,29 +155,45 @@ def answer_prompt(question: str, context: Context, question_language: str | None
     return user
 
 
+def _range_labels(match: re.Match) -> list[str]:
+    """The labels one LABEL match cites: [V2–V5] cites V2, V3, V4 and V5."""
+    letter, first, last = match.group(1).upper(), match.group(2), match.group(4)
+    if last is None:
+        return [letter + first]
+    if int(first) < int(last) <= int(first) + MAX_RANGE:
+        return [f"{letter}{number}" for number in range(int(first), int(last) + 1)]
+    return [letter + first, letter + last]
+
+
 def cited_labels(text: str) -> list[str]:
     """Labels in square brackets, also in lists such as [V1, T2] or [V1; see T2].
 
-    Labels are normalized to the form of the evidence: [v 1] counts as V1.
+    Labels are normalized to the form of the evidence: [v 1] counts as V1, and a range
+    [V2–V5] cites every label from V2 to V5.
     """
     labels = []
     for group in BRACKETS.findall(text):
-        labels += [label.upper().replace(" ", "") for label in LABEL.findall(group)]
+        for match in LABEL.finditer(group):
+            labels += _range_labels(match)
     return list(dict.fromkeys(labels))
 
 
 def label_spans(text: str) -> list[tuple[int, int, str]]:
-    """Every cited label with its place in the text: (start, end, normalized label).
+    """Every written label with its place in the text: (start, end, normalized label).
 
     The same reading as cited_labels, so whatever counts as a citation can be linked:
-    [V1, T2] gives two spans, [v 1] one span with the label V1.
+    [V1, T2] gives two spans, [v 1] one span with the label V1. A range [V2–V5] gives its
+    two ends (V2 and V5); the labels between them are cited but not written.
     """
     spans = []
     for group in BRACKETS.finditer(text):
-        for label in LABEL.finditer(group.group(1)):
-            start = group.start(1) + label.start()
-            end = group.start(1) + label.end()
-            spans.append((start, end, label.group().upper().replace(" ", "")))
+        offset = group.start(1)
+        for match in LABEL.finditer(group.group(1)):
+            letter = match.group(1).upper()
+            spans.append((offset + match.start(), offset + match.end(2), letter + match.group(2)))
+            if match.group("last") is not None:
+                start, end = match.span("last")
+                spans.append((offset + start, offset + end, letter + match.group(4)))
     return spans
 
 
@@ -276,6 +311,9 @@ def log_answer(answer: Answer, model_name: str, path: Path | None = None) -> Non
             "question_language": answer.rewrite.question_language,
         },
         "rewrite_ok": answer.rewrite.ok,
+        # the model that rewrote the question (the first call) and how features were ranked
+        "rewrite_model": answer.completions[0].model if answer.completions else None,
+        "search": answer.context.search,
         "glottocode": languoid.glottocode if languoid else None,
         "features": [evidence.feature_id for evidence in answer.context.evidence],
         "documents": [hit.document_id for hit in answer.context.hits],
@@ -309,21 +347,24 @@ def main(argv: list[str] | None = None, model: ChatModel | None = None) -> None:
         "--hybrid", action="store_true", help="BM25 and embeddings (needs 'glotto-lens embed')"
     )
     args = parser.parse_args(argv)
-    embedder = None
-    if args.hybrid:
-        from glotto_lens.vectors import check_ready, default_embedder
+    try:
+        conn = read_only(DB_PATH)
+    except MissingDatabase as error:
+        sys.exit(str(error))
+    with closing(conn):
+        embedder = None
+        try:  # every check before the first paid call
+            if args.hybrid:
+                from glotto_lens.vectors import check_ready, default_embedder
 
-        try:
-            embedder = default_embedder()
-            with closing(sqlite3.connect(DB_PATH)) as conn:
+                embedder = default_embedder()
                 check_ready(conn, embedder.name)
-        except RuntimeError as error:
+            model = model or CachedModel(
+                YandexModel(args.model, api=args.api, reasoning_effort=args.reasoning_effort),
+                use_cache=not args.no_cache,
+            )
+        except (RuntimeError, ValueError) as error:  # no key, a bad YANDEX_TIMEOUT, no vectors
             sys.exit(str(error))
-    model = model or CachedModel(
-        YandexModel(args.model, api=args.api, reasoning_effort=args.reasoning_effort),
-        use_cache=not args.no_cache,
-    )
-    with closing(sqlite3.connect(DB_PATH)) as conn:
         try:
             answer = answer_question(conn, model, args.question, args.language, embedder=embedder)
         except ModelError as error:
