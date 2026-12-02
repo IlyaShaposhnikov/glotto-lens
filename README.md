@@ -535,7 +535,7 @@ has no value.
 
 - **Comparisons and general questions** ("Russian vs Polish", "which languages have tones"):
   two languages per question, and the value distributions that are already indexed.
-- **A larger evaluation with repeats**, so that model differences come with intervals
+- **A larger evaluation with repeats**, so that model differences come with confidence intervals
   instead of single runs.
 - **The embedding model's version in the vector keys**, so that an update of Yandex's
   `latest` model triggers re-embedding instead of a note in Limitations.
