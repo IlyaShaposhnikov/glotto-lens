@@ -162,8 +162,8 @@ streamlit run streamlit_app.py
 The model's text is shown as plain text: only the labels become links. The hybrid toggle
 embeds the query, so it needs a key on the evidence tab too. Questions go to
 `answers.jsonl` like those of `ask`; set `GLOTTO_LENS_LOG=0` when others use the page.
-The demo offers four of the compared models (see "Results: answer models"); Qwen is left
-out, as the only one that cited a label missing from the evidence.
+The demo offers Alice AI LLM, Alice AI LLM Flash, YandexGPT 5.1 Pro and DeepSeek V4.1 Flash
+(reasoning off, as in the `deepseek-v4.1-flash` row of the comparison).
 
 ![The demo: an answer with linked citations above the evidence table](docs/demo.png)
 

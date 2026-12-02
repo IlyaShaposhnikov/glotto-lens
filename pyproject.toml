@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "glotto-lens"
-version = "0.1.0"
+version = "1.1.0"
 description = "Ask questions about the grammar of the world's languages: RAG over Grambank, WALS and Glottolog with verifiable answers"
 readme = "README.md"
 requires-python = ">=3.12"
