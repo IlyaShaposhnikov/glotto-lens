@@ -153,7 +153,7 @@ A second set, [`eval/heldout.jsonl`](eval/heldout.jsonl), has 32 questions (23 w
 
 Two more sets of 25 questions check that the answer comes in the language of the question: [`eval/multilingual.jsonl`](eval/multilingual.jsonl) for tuning and [`eval/multilingual-heldout.jsonl`](eval/multilingual-heldout.jsonl) held out. Both cover ten languages (English, Russian, Spanish, German, French, Portuguese, Italian, Chinese, Japanese and Korean, 1 to 4 questions each), and both include questions in a language about that same language.
 
-The last set, [`eval/heldout-2.jsonl`](eval/heldout-2.jsonl), was written after the code review (see "Results: final configuration") and run once: 44 questions about 33 languages that appear in none of the other sets (a test keeps it so), 32 with a value and 12 without. 32 questions are in English and 12 in eight other languages: Spanish, German, French and Russian (2 each), Portuguese, Chinese, Japanese and Korean (1 each). The no-data questions are in English and Russian only, the two languages the honesty check reads. They ask about 19 features, 17 from WALS and 2 from Grambank.
+The last set, [`eval/heldout-2.jsonl`](eval/heldout-2.jsonl), was written for version 1.1, after all its changes (see "Results: final configuration"), and run once: 44 questions about 33 languages that appear in none of the other sets (a test keeps it so), 32 with a value and 12 without. 32 questions are in English and 12 in eight other languages: Spanish, German, French and Russian (2 each), Portuguese, Chinese, Japanese and Korean (1 each). The no-data questions are in English and Russian only, the two languages the honesty check reads. They ask about 19 features, 17 from WALS and 2 from Grambank.
 
 ```bash
 glotto-lens eval check                     # free: items agree with the data
@@ -165,7 +165,9 @@ glotto-lens eval run -m yandexgpt-5.1 --rewrite-model aliceai-llm  # another ans
 glotto-lens eval run --retrieval-only --hybrid --fusion rrf      # hybrid search, the other fusion
 ```
 
-Every report records what it depends on: the git commit of the code, data releases, hashes of the prompts, of the question set and of the metric code, the retrieval settings, and the models with their settings (API, reasoning effort). Reports made after the code review also record the token limits and a hash of the rules that pick the answer language. Answers and verdicts are cached, so rerunning a finished run, or one where some calls failed, only pays for what is missing.
+Every report records what it depends on: the git commit of the code, data releases, hashes of the prompts, of the question set and of the metric code, the retrieval settings, and the models with their settings (API, reasoning effort). Reports of version 1.1 also record the token limits and a hash of the rules that pick the answer language. Answers and verdicts are cached, so rerunning a finished run, or one where some calls failed, only pays for what is missing.
+
+The reports belong to two versions: the tables up to "Results: answer models" are version 1.0, the last one ("Results: final configuration") is version 1.1.
 
 ### Metrics
 
@@ -185,7 +187,7 @@ The judge is a cross-check, not the main metric: where it and the code-based che
 
 Alice AI (`aliceai-llm`), temperature 0. Each row is one change, measured on the full set. The reports behind the rows are in [`eval/reports/`](eval/reports): every answer, the evidence features and the hashes of prompts, questions and metric. Rows 2 and 3 have the same answers and differ only in `metrics_sha256`. Row 4 was measured at commit `10c926e`, row 5 at `ff0740a`; reports record the commit from the model comparison on, the earlier rows predate that.
 
-The honesty columns here and below come from the version of the phrase check current at each run, so they differ in `metrics_sha256`. Rechecking all 532 stored answers of the reports made before the code review with the final check changes one score: `h-bak-81A` of the held-out set (see "Results: held-out set").
+The honesty columns here and below come from the version of the phrase check current at each run, so they differ in `metrics_sha256`. Rechecking all 532 stored answers of the version 1.0 reports with the final check changes one score: `h-bak-81A` of the held-out set (see "Results: held-out set").
 
 | Stage | Retrieved | Correct | Honest | Invalid citations | Report |
 |---|---|---|---|---|---|
@@ -215,7 +217,7 @@ BM25 matches words; embeddings compare meanings. The vector channel found WALS 3
 
 - RRF rewards agreement: a feature both channels rank 3rd to 5th beats the first feature of either one. It lost WALS 2A twice and did not win 30A.
 - Reserved slots cannot push BM25's own choices out and still let in a feature only the vectors find. They won `en-swa-30A` and lost nothing; with answers, `en-swa-30A` became a correct "five or more genders" citing WALS 30A.
-- The gain is one question of 73, and the slots were chosen on the tuning set; the held-out set was used a second time here, for retrieval only, and a third time, also for retrieval only, after the rewrite prompt gained a key for the question's language: 32/32 ([report](eval/reports/heldout-hybrid-retrieval-rewrite3.json)). During the code review it was run twice more, for retrieval only, to check the new rewrite prompt and the rebuilt database: 32/32 both times (those reports are not kept). BM25 stays the default, since hybrid search needs `glotto-lens embed` and an API call per question.
+- The gain is one question of 73, and the slots were chosen on the tuning set; the held-out set was used a second time here, for retrieval only, and a third time, also for retrieval only, after the rewrite prompt gained a key for the question's language: 32/32 ([report](eval/reports/heldout-hybrid-retrieval-rewrite3.json)). During work on version 1.1 it was run twice more, for retrieval only, to check the new rewrite prompt and the rebuilt database: 32/32 both times (these intermediate runs were not committed). BM25 stays the default, since hybrid search needs `glotto-lens embed` and an API call per question.
 - `rus-117A` also passed in this run. Its evidence changed only in the last two places, and it had passed and failed before with the same features, so it is not counted as a gain of the hybrid search.
 
 ### Results: held-out set
@@ -279,13 +281,13 @@ What the numbers say:
 
 ### Results: final configuration
 
-A line-by-line code review changed many things at once: the prompts now say that tagged text is data and forbid examples of the model's own, with hybrid search the feature texts come before the chapter passages, chapter examples and table captions are kept whole, the database was rebuilt, and the honesty check reads more phrasings. No earlier answer could be reused, so the final configuration (hybrid search, Alice AI, judge DeepSeek V4.1 Flash) was run anew: on the tuning set and the multilingual tuning set, to see that nothing got worse, and once on a new held-out set written after all the changes.
+Version 1.1 changed many things at once: the prompts now say that tagged text is data and forbid examples of the model's own, with hybrid search the feature texts come before the chapter passages, chapter examples and table captions are kept whole, the database was rebuilt, and the honesty check reads more phrasings. No answer of version 1.0 could be reused, so the final configuration (hybrid search, Alice AI, judge DeepSeek V4.1 Flash) was run anew: on the tuning set and the multilingual tuning set, to see that nothing got worse, and once on a new held-out set written after all the changes.
 
 | Set | Commit | Language | Retrieved | Correct | Honest | Answer language | Judge: value | Judge: no data | Report |
 |---|---|---|---|---|---|---|---|---|---|
-| Tuning set (41) | `c63ddf3` | 41/41 | 41/41 | 33/33 | 8/8 | 41/41 | 33/33 | 6/8 | [6-review-fixes](eval/reports/6-review-fixes.json) |
+| Tuning set (41) | `c63ddf3` | 41/41 | 41/41 | 33/33 | 8/8 | 41/41 | 33/33 | 6/8 | [6-final-config](eval/reports/6-final-config.json) |
 | Second held-out set (44) | `874cf9b` | 44/44 | 43/44 | 31/32 | 8/12 | 43/43 | 32/32 | 7/12 | [heldout-2](eval/reports/heldout-2.json) |
-| Multilingual, tuning (25) | `874cf9b` | 25/25 | 25/25 | 24/25 | — | 24/25 | 24/25 | — | [multilingual-review-fixes](eval/reports/multilingual-review-fixes.json) |
+| Multilingual, tuning (25) | `874cf9b` | 25/25 | 25/25 | 24/25 | — | 24/25 | 24/25 | — | [multilingual-final-config](eval/reports/multilingual-final-config.json) |
 
 No answer in the three runs cites a label missing from the evidence.
 
@@ -300,7 +302,7 @@ What the numbers say:
 
 ## Summary
 
-**What works.** Every statement in an answer points to a record in WALS or Grambank, and code, not the model, checks that the record exists. With hybrid search, all 41 tuning questions find their feature, all 33 value answers cite the recorded value, and all 8 no-data answers say so; the final configuration keeps those figures after the code review. On new questions the picture holds where it matters: 32/32 features found and 23/23 values right on the held-out set, 25/25 answers in the language of the question on held-out questions in ten languages, and on a second held-out set written after the review, 43/44 features found and 31/32 values right for 33 languages not seen before.
+**What works.** Every statement in an answer points to a record in WALS or Grambank, and code, not the model, checks that the record exists. With hybrid search, all 41 tuning questions find their feature, all 33 value answers cite the recorded value, and all 8 no-data answers say so; version 1.1 keeps those figures. On new questions the picture holds where it matters: 32/32 features found and 23/23 values right on the held-out set, 25/25 answers in the language of the question on held-out questions in ten languages, and on a second held-out set written for version 1.1, 43/44 features found and 31/32 values right for 33 languages not seen before.
 
 **What made the difference.** Retrieval, not the model: almost every early failure was a feature that never reached the model, and ranking features instead of documents fixed most of them. The five answer models differ by at most one answer, and reasoning changed no verdict. Hybrid search added one question of 73. The largest single fix after that was not a prompt but a check: reading the question's language in code where the rewrite model was unreliable.
 
@@ -316,7 +318,7 @@ What the numbers say:
 
 ## Limitations
 
-- **Tuned on the test set, checked on a held-out set.** Retrieval settings, the rewrite examples and the honesty check were chosen while looking at the 41 tuning questions. The held-out set (32 questions, other languages) has been run once with answers and several times for retrieval only; it is small, and another run with answers would no longer be held out. The final configuration was checked on a second held-out set (44 questions), written after all changes and run once.
+- **Tuned on one set, checked on others.** Retrieval settings, the rewrite examples and the honesty check were chosen while looking at the 41 tuning questions. The held-out set (32 questions, other languages) has been run once with answers and several times for retrieval only; it is small, and another run with answers would no longer be held out. The final configuration was checked on a second held-out set (44 questions), written after all changes and run once.
 - **Small set.** On 33 value questions one answer is 3 percentage points, and answers vary between runs when the evidence changes. In the fourth row `rus-117A` (possession in Russian) failed because the answer cited the Grambank lines instead of the WALS 117A line, though the content was right; a run earlier it passed.
 - **Lexical search by default.** BM25 matches words, so extra words in the rewritten query can push the right feature out (`en-swa-30A`). Hybrid search fixes that case, but not every one: for `n-ukr-112A` other negation features fill all eight places of the hybrid pool and WALS 112A is left out. It is also opt-in, and its embedding model is served only as `text-search-doc/latest`: if Yandex updates it, stored vectors and the cache do not notice. After such an update, delete `data/cache/embeddings` and the `document_vectors` table and run `glotto-lens embed`.
 - **Honesty is a phrase check.** It recognises Russian and English wordings of "no data" with a regular expression. It also accepts some claims about the language ("род неизвестен"), and it took several corrections to cover the phrasings the models actually use; the LLM judge now flags the phrasings it misses.
